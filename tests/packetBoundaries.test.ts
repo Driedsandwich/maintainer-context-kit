@@ -158,6 +158,9 @@ test('preflight blocks and redacts an unterminated private key header', () => {
   assert.ok(result.findings.some((finding) => finding.id === 'private-key-block'));
   assert.equal(JSON.stringify(result).includes('NOTREALSYNTHETIC'), false);
   assert.equal(redacted.includes('NOTREALSYNTHETIC'), false);
+  // The material ends with 'RIAL'; no edge of it may survive in excerpts or redactions.
+  assert.equal(JSON.stringify(result).includes('RIAL'), false);
+  assert.equal(redacted.includes('RIAL'), false);
   assert.ok(redacted.startsWith('Before'));
 });
 
