@@ -126,7 +126,7 @@ const DETECTORS: Detector[] = [
     id: 'email-like',
     label: 'Email address-like text',
     severity: 'warning',
-    pattern: /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi,
+    pattern: /(?<![A-Z0-9._%+-])[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi,
     advice: 'Confirm whether the email address is public-safe before sharing the packet.',
   },
   {
