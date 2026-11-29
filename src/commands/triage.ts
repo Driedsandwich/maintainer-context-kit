@@ -190,7 +190,7 @@ export function buildIssueTriagePacket(target: string, options: TriageOptions = 
   const cwd = options.cwd ?? process.cwd();
   const runCommand = options.runCommand ?? runReadOnlyCommand;
   const fields = 'number,title,state,author,labels,body,comments,url,createdAt,updatedAt';
-  const result = run('gh issue view', ['gh', 'issue', 'view', target, '--comments', '--json', fields, '--jq', ISSUE_VIEW_PROJECTION], runCommand, cwd);
+  const result = run('gh issue view', ['gh', 'issue', 'view', target, '--json', fields, '--jq', ISSUE_VIEW_PROJECTION], runCommand, cwd);
 
   if (!result.ok) {
     return buildFailurePacket(target, result, generatedAt);
