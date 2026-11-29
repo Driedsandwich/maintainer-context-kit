@@ -1,11 +1,11 @@
 import { VERSION } from '../version.ts';
-import { runPreflight, redactSensitiveText } from '../packet/preflight.ts';
+import { runPreflight, redactDiagnosticText, redactSensitiveText } from '../packet/preflight.ts';
 import { renderMaintainerTaskPacket } from '../packet/renderMaintainerTaskPacket.ts';
 import type { MaintainerTaskPacket } from '../packet/types.ts';
 import { parseJsonObject } from '../utils/safeJson.ts';
 import { runReadOnlyCommand, type ReadOnlyCommandResult, type ReadOnlyCommandRunner } from '../shell/runReadOnlyCommand.ts';
 import { buildRepositoryVerificationSteps, targetMatchesLocalGitHubRepository, UNCONFIRMED_REPOSITORY_VERIFICATION } from './repositoryVerificationPlan.ts';
-import { resolveGitHubSourceProvenance, sourceLabel, validateExplicitSourceTarget } from './sourceProvenance.ts';
+import { failureTargetLabel, resolveGitHubSourceProvenance, sourceLabel, validateExplicitSourceTarget } from './sourceProvenance.ts';
 
 export type ReviewOptions = { cwd?: string; generatedAt?: string; runCommand?: ReadOnlyCommandRunner };
 
@@ -49,7 +49,7 @@ function summarizeCommand(result: ReadOnlyCommandResult & { name: string }): str
   if (!result.allowed) return `${result.name}: blocked by policy (${result.reason}).`;
   if (!result.ok) {
     const detail = result.error || result.stderr.trim() || `exit ${result.exitCode ?? 'unknown'}`;
-    return `${result.name}: unavailable or failed (${redactSensitiveText(detail)}).`;
+    return `${result.name}: unavailable or failed (${redactDiagnosticText(detail)}).`;
   }
   return `${result.name}: available.`;
 }
@@ -101,7 +101,7 @@ function failurePreflightText(target: string, result: ReadOnlyCommandResult): st
 function buildFailurePacket(target: string, result: ReadOnlyCommandResult & { name: string }, generatedAt: string): MaintainerTaskPacket {
   const failureText = summarizeCommand(result);
   const preflight = runPreflight(failurePreflightText(target, result), generatedAt);
-  const safeTarget = redactSensitiveText(target).replace(/\s+/g, ' ').trim().slice(0, 240) || 'unknown';
+  const safeTarget = failureTargetLabel(target);
   return {
     kind: 'review',
     source: `pr/${safeTarget}`,
