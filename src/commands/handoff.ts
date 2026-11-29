@@ -1,7 +1,7 @@
-import { closeSync, fstatSync, lstatSync, openSync, readSync, realpathSync } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync } from 'node:fs';
 import { isAbsolute, join, relative, sep } from 'node:path';
 import { VERSION } from '../version.ts';
-import { runPreflight, redactSensitiveText } from '../packet/preflight.ts';
+import { runPreflight, redactDiagnosticText, redactSensitiveText } from '../packet/preflight.ts';
 import { renderMaintainerTaskPacket } from '../packet/renderMaintainerTaskPacket.ts';
 import type { MaintainerTaskPacket } from '../packet/types.ts';
 import { parseJsonArray, parseJsonObject } from '../utils/safeJson.ts';
@@ -64,7 +64,7 @@ function summarizeCommand(result: ReadOnlyCommandResult & { name: string; comman
   }
   if (!result.ok) {
     const detail = result.error || result.stderr.trim() || `exit ${result.exitCode ?? 'unknown'}`;
-    return `${result.name}: unavailable or failed (${redactSensitiveText(detail)}).`;
+    return `${result.name}: unavailable or failed (${redactDiagnosticText(detail)}).`;
   }
   return `${result.name}: available.`;
 }
@@ -114,10 +114,12 @@ function readInstructionFile(repositoryRoot: string, relativePath: string): Inst
       return { status: 'unsafe' };
     }
 
-    const descriptor = openSync(resolvedPath, 'r');
+    const noFollow = typeof constants.O_NOFOLLOW === 'number' ? constants.O_NOFOLLOW : 0;
+    const nonBlocking = typeof constants.O_NONBLOCK === 'number' ? constants.O_NONBLOCK : 0;
+    const descriptor = openSync(resolvedPath, constants.O_RDONLY | noFollow | nonBlocking);
     try {
       const opened = fstatSync(descriptor);
-      if (!opened.isFile() || opened.size > MAX_INSTRUCTION_BYTES) {
+      if (!opened.isFile() || opened.dev !== entry.dev || opened.ino !== entry.ino || opened.size > MAX_INSTRUCTION_BYTES) {
         return { status: 'unsafe' };
       }
 
@@ -178,7 +180,9 @@ function collectInstructionSummaries(cwd: string): { summaries: string[]; rawHea
     if (firstHeading) {
       rawHeadings.push(firstHeading);
     }
-    summaries.push(`${relative} found (${content.length} chars)${firstHeading ? `; first heading: ${redactSensitiveText(firstHeading)}` : ''}.`);
+    const redactedHeading = firstHeading ? redactSensitiveText(firstHeading) : '';
+    const shownHeading = redactedHeading.length > 200 ? `${redactedHeading.slice(0, 200)}…` : redactedHeading;
+    summaries.push(`${relative} found (${content.length} chars)${firstHeading ? `; first heading: ${shownHeading}` : ''}.`);
   }
   return {
     summaries: summaries.length > 0 ? summaries : ['No repository instruction files found in the current working directory.'],

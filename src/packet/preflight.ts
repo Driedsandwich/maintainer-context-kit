@@ -20,13 +20,12 @@ type DetectorMatch = {
 
 const privateKeyPattern = new RegExp([
   '-----BEGIN [A-Z ]*PRIVATE KEY-----',
-  '[\\s\\S]*?',
-  '-----END [A-Z ]*PRIVATE KEY-----',
+  '(?:[\\s\\S]*?-----END [A-Z ]*PRIVATE KEY-----|[\\s\\S]*)',
 ].join(''), 'g');
 
 const githubTokenPattern = new RegExp(`\\b${['gh', '[pousr]_'].join('')}[A-Za-z0-9_]{20,}\\b`, 'g');
 const githubFineGrainedTokenPattern = /\bgithub_pat_[A-Za-z0-9_]{20,}\b/g;
-const credentialAssignmentPattern = /\b(?:api[_-]?key|token|secret|password)\b\s*[:=]\s*['"]?[^\s,;'"`<>{}\[\]()]{12,}['"]?/gi;
+const credentialAssignmentPattern = /(?:(?<![A-Za-z0-9_])(?<![A-Za-z0-9][_-])(?:[A-Za-z0-9]+[_-])+|\b)(?:api[_-]?key|token|secret|password)\b\s*[:=]\s*(?:(['"`])(?:(?!\1)[^\r\n]){12,}\1|['"]?[^\s,;'"`<>{}\[\]()]{12,}['"]?)/gi;
 const privatePathPattern = /(?<![A-Za-z0-9:/\\])(?:\/(?:Users|home)\/[A-Za-z0-9._-]+(?:\/[^\s/\\,;:'"`<>{}\[\]()!?]+)*(?<!\.)|[A-Za-z]:\\Users\\[A-Za-z0-9._-]+(?:\\[^\s/\\,;:'"`<>{}\[\]()!?]+)*(?<!\.))(?=$|[\s,;:'"`<>{}\[\]()!?.])/gi;
 const phoneLikePattern = /(?<!\d)(?:\+\d[\d\s().-]{8,}\d|\d[\d\s().-]{8,}\d)(?!\d)/g;
 
@@ -99,6 +98,7 @@ const DETECTORS: Detector[] = [
     severity: 'block',
     pattern: privateKeyPattern,
     advice: 'Remove the private key material before generating or sharing a packet.',
+    redaction: '[private-key-block]',
   },
   {
     id: 'github-token-like',
@@ -176,6 +176,19 @@ function findDetectorMatches(detector: Detector, source: string): DetectorMatch[
   }));
 }
 
+const terminalCsiPattern = /(?:\u001b\[|\u009b)[0-?]*[ -/]*[@-~]/g;
+const terminalStringPattern = /(?:\u001b[\]PX^_]|[\u009d\u0090\u0098\u009e\u009f])[^\n\u0007\u001b\u009c\u009d\u0090\u0098\u009e\u009f]*(?:\u0007|\u001b\\|\u009c)/g;
+const terminalEscapePairPattern = /\u001b[ -~]/g;
+const terminalControlPattern = /[\u0000-\u0008\u000B-\u001F\u007F-\u009F]/g;
+
+export function stripTerminalControls(text: string): string {
+  return text
+    .replace(terminalCsiPattern, '')
+    .replace(terminalStringPattern, '')
+    .replace(terminalEscapePairPattern, '')
+    .replace(terminalControlPattern, '');
+}
+
 export function maskSensitiveValue(value: string): string {
   const normalized = value.replace(/\s+/g, ' ').trim();
   if (normalized.length <= 8) {
@@ -185,7 +198,7 @@ export function maskSensitiveValue(value: string): string {
 }
 
 export function redactSensitiveText(text: string): string {
-  let redacted = text;
+  let redacted = stripTerminalControls(text);
   for (const detector of DETECTORS) {
     if (detector.findMatches) {
       const matches = findDetectorMatches(detector, redacted);
@@ -235,12 +248,22 @@ function dedupeFindings(findings: readonly PreflightFinding[]): PreflightFinding
   return deduped;
 }
 
+const absolutePosixPathPattern = /(?<![A-Za-z0-9:/\\.~_-])\/[^\s/\\,;:'"`<>{}\[\]()!?]+(?:\/[^\s/\\,;:'"`<>{}\[\]()!?]+)+(?<!\.)/g;
+const absoluteWindowsPathPattern = /(?<![A-Za-z0-9])[A-Za-z]:\\[^\s/\\,;:'"`<>{}\[\]()!?]+(?:\\[^\s/\\,;:'"`<>{}\[\]()!?]+)*(?<!\.)/g;
+
+export function redactDiagnosticText(text: string): string {
+  return redactSensitiveText(text)
+    .replace(absolutePosixPathPattern, '[local-path]')
+    .replace(absoluteWindowsPathPattern, '[local-path]');
+}
+
 export function runPreflight(text: string, scannedAt: string = new Date().toISOString()): PreflightResult {
+  const scanned = stripTerminalControls(text);
   const findings: PreflightFinding[] = [];
 
   for (const detector of DETECTORS) {
-    for (const match of findDetectorMatches(detector, text)) {
-      if (detector.accept && !detector.accept(match.raw, { source: text, index: match.index })) {
+    for (const match of findDetectorMatches(detector, scanned)) {
+      if (detector.accept && !detector.accept(match.raw, { source: scanned, index: match.index })) {
         continue;
       }
       findings.push({

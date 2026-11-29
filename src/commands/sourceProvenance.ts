@@ -1,3 +1,4 @@
+import { redactSensitiveText } from '../packet/preflight.ts';
 import type { GitHubSourceProvenance } from '../packet/types.ts';
 
 type ProvenanceResult =
@@ -60,6 +61,19 @@ export function resolveGitHubSourceProvenance(
       canonicalUrl: `https://github.com/${repository}/${expectedPathType}/${sourceNumber}`,
     },
   };
+}
+
+export function failureTargetLabel(target: string): string {
+  let readable = target;
+  try {
+    const parsed = new URL(target);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      readable = `${parsed.protocol}//${parsed.host}${parsed.pathname}`;
+    }
+  } catch {
+    // Not a URL; keep the target as given.
+  }
+  return redactSensitiveText(readable).replace(/\s+/g, ' ').trim().slice(0, 240) || 'unknown';
 }
 
 export function sourceLabel(provenance: GitHubSourceProvenance): string {
