@@ -46,6 +46,17 @@ test('runReadOnlyCommand executes allowed Node command safely', () => {
   assert.equal(result.argv.join(' '), 'git version');
 });
 
+test('runReadOnlyCommand reports truncation for stdout, not for long diagnostics', () => {
+  const longStderr = runReadOnlyCommand(['git', 'version'], { env: { GIT_TRACE: '1' }, maxOutputChars: 60 });
+  assert.equal(longStderr.ok, true);
+  assert.match(longStderr.stderr, /\[output truncated\]/);
+  assert.match(longStderr.stdout, /^git version/);
+  assert.equal(longStderr.truncated, false);
+
+  const longStdout = runReadOnlyCommand(['git', 'version'], { maxOutputChars: 5 });
+  assert.equal(longStdout.truncated, true);
+});
+
 test('runReadOnlyCommand blocks write-capable git arguments before execution', () => {
   const commands = [
     ['git', 'branch', '-D', 'synthetic'],

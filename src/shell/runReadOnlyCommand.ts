@@ -15,6 +15,7 @@ export type ReadOnlyCommandResult = {
   exitCode: number | null;
   stdout: string;
   stderr: string;
+  /** Stdout was cut. Long diagnostics on stderr do not make the response partial. */
   truncated: boolean;
   durationMs: number;
   reason: string;
@@ -99,7 +100,7 @@ export function runReadOnlyCommand(
     exitCode: typeof result.status === 'number' ? result.status : null,
     stdout: stdout.value,
     stderr: stderr.value,
-    truncated: stdout.truncated || stderr.truncated,
+    truncated: stdout.truncated,
     durationMs: Date.now() - startedAt,
     reason: decision.reason,
     error,

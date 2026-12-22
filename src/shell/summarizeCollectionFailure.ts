@@ -3,7 +3,7 @@ import type { ReadOnlyCommandResult } from './runReadOnlyCommand.ts';
 const RESPONSE_FAILURES = {
   bounded: 'GitHub response exceeded the bounded collection limit. Inspect the requested content in GitHub.',
   invalidJson: 'GitHub CLI returned invalid JSON. Check your GitHub CLI setup and retry.',
-  provenance: 'Source provenance validation failed. Check the target and repository, then retry.',
+  provenance: 'Check the target and repository, then retry.',
 };
 
 function commandFailureHint(result: ReadOnlyCommandResult & { name: string }): string {
@@ -30,6 +30,8 @@ function commandFailureHint(result: ReadOnlyCommandResult & { name: string }): s
 export function summarizeCollectionFailure(
   result: ReadOnlyCommandResult & { name: string },
   responseFailure?: keyof typeof RESPONSE_FAILURES,
+  /** Fixed text from this tool, never text returned by a command. */
+  provenanceError?: string,
 ): string {
   if (!result.allowed) {
     return `${result.name}: blocked by policy. Check the command and target.`;
@@ -37,6 +39,9 @@ export function summarizeCollectionFailure(
 
   const status = result.exitCode === null ? 'no exit status' : `exit ${result.exitCode}`;
   const failure = responseFailure ?? (result.ok && result.truncated ? 'bounded' : undefined);
-  const hint = failure ? RESPONSE_FAILURES[failure] : commandFailureHint(result);
+  const cause = failure === 'provenance'
+    ? `Source provenance validation failed${provenanceError ? `: ${provenanceError}` : ''}. `
+    : '';
+  const hint = cause + (failure ? RESPONSE_FAILURES[failure] : commandFailureHint(result));
   return `${result.name}: unavailable or failed (${status}). ${hint}`;
 }
