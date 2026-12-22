@@ -156,8 +156,10 @@ export function buildPullRequestReviewPacket(target: string, options: ReviewOpti
 
   const pr = parsed.value;
   const provenance = resolveGitHubSourceProvenance('pull_request', pr.url, pr.number);
-  if (!provenance.ok || !validateExplicitSourceTarget(target, provenance.value).ok) {
-    return buildFailurePacket(target, summarizeCollectionFailure(result, 'provenance'), generatedAt);
+  const validation = provenance.ok ? validateExplicitSourceTarget(target, provenance.value) : provenance;
+  if (!provenance.ok || !validation.ok) {
+    const error = validation.ok ? undefined : validation.error;
+    return buildFailurePacket(target, summarizeCollectionFailure(result, 'provenance', error), generatedAt);
   }
   const gitRoot = run('git root', ['git', 'rev-parse', '--show-toplevel'], runCommand, cwd);
   const gitRemotes = run('git remotes', ['git', 'remote', '-v'], runCommand, cwd);

@@ -205,6 +205,6 @@ test('issue triage fails closed when returned provenance is invalid', () => {
 
   assert.equal(packet.source, 'issue/123');
   assert.equal(packet.sourceProvenance, undefined);
-  assert.match(packet.currentContext[0], /Source provenance validation failed/);
+  assert.match(packet.currentContext[0], /Source provenance validation failed: GitHub returned [^.]+\. Check the target/);
   assert.match(packet.codexTaskPrompt, /Do not implement from this packet/);
 });
