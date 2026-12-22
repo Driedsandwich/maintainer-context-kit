@@ -1,9 +1,10 @@
 import { VERSION } from '../version.ts';
-import { runPreflight, redactDiagnosticText, redactSensitiveText } from '../packet/preflight.ts';
+import { runPreflight, redactSensitiveText } from '../packet/preflight.ts';
 import { renderMaintainerTaskPacket } from '../packet/renderMaintainerTaskPacket.ts';
 import type { MaintainerTaskPacket } from '../packet/types.ts';
 import { parseJsonObject } from '../utils/safeJson.ts';
 import { runReadOnlyCommand, type ReadOnlyCommandResult, type ReadOnlyCommandRunner } from '../shell/runReadOnlyCommand.ts';
+import { summarizeCollectionFailure } from '../shell/summarizeCollectionFailure.ts';
 import { buildRepositoryVerificationSteps, targetMatchesLocalGitHubRepository, UNCONFIRMED_REPOSITORY_VERIFICATION } from './repositoryVerificationPlan.ts';
 import { failureTargetLabel, resolveGitHubSourceProvenance, sourceLabel, validateExplicitSourceTarget } from './sourceProvenance.ts';
 
@@ -29,36 +30,20 @@ type IssueView = {
 
 const ISSUE_VIEW_PROJECTION = '{number,title,state,author,labels,body:((.body // "")[0:2000]),commentCount:((.comments // [])|length),comments:[(.comments // [])[:3][]|{author,body:((.body // "")[0:1000]),createdAt}],url,createdAt,updatedAt}';
 
-function commandLine(argv: readonly string[]): string {
-  return argv.join(' ');
-}
-
 function run(
   name: string,
   argv: readonly string[],
   runCommand: ReadOnlyCommandRunner,
   cwd: string,
-): ReadOnlyCommandResult & { name: string; command: string } {
+): ReadOnlyCommandResult & { name: string } {
   return {
     ...runCommand(argv, { cwd, maxOutputChars: 8000 }),
     name,
-    command: commandLine(argv),
   };
 }
 
-function summarizeCommand(result: ReadOnlyCommandResult & { name: string; command: string }): string {
-  if (!result.allowed) {
-    return `${result.name}: blocked by policy (${result.reason}).`;
-  }
-  if (!result.ok) {
-    const detail = result.error || result.stderr.trim() || `exit ${result.exitCode ?? 'unknown'}`;
-    return `${result.name}: unavailable or failed (${redactDiagnosticText(detail)}).`;
-  }
-  return `${result.name}: available.`;
-}
-
 function excerpt(text: string | undefined, maxLength = 700): string {
-  const normalized = redactSensitiveText((text ?? '').replace(/\s+/g, ' ').trim());
+  const normalized = redactSensitiveText(text ?? '').replace(/\s+/g, ' ').trim();
   if (!normalized) {
     return '(empty)';
   }
@@ -109,10 +94,6 @@ function labelSummary(labels: IssueView['labels']): string {
   return names.length > 0 ? names.join(', ') : 'none';
 }
 
-function failurePreflightText(target: string, result: ReadOnlyCommandResult): string {
-  return [target, result.reason, result.error, result.stderr].filter(Boolean).join('\n');
-}
-
 function commentSummaries(comments: IssueView['comments']): string[] {
   const list = (comments ?? []).slice(0, 3);
   if (list.length === 0) {
@@ -125,9 +106,8 @@ function commentSummaries(comments: IssueView['comments']): string[] {
   });
 }
 
-function buildFailurePacket(target: string, result: ReadOnlyCommandResult & { name: string; command: string }, generatedAt: string): MaintainerTaskPacket {
-  const failureText = summarizeCommand(result);
-  const preflight = runPreflight(failurePreflightText(target, result), generatedAt);
+function buildFailurePacket(target: string, failureText: string, generatedAt: string): MaintainerTaskPacket {
+  const preflight = runPreflight(target, generatedAt);
   const safeTarget = failureTargetLabel(target);
 
   return {
@@ -192,31 +172,19 @@ export function buildIssueTriagePacket(target: string, options: TriageOptions = 
   const fields = 'number,title,state,author,labels,body,comments,url,createdAt,updatedAt';
   const result = run('gh issue view', ['gh', 'issue', 'view', target, '--json', fields, '--jq', ISSUE_VIEW_PROJECTION], runCommand, cwd);
 
-  if (!result.ok) {
-    return buildFailurePacket(target, result, generatedAt);
-  }
-  if (result.truncated) {
-    return buildFailurePacket(target, {
-      ...result,
-      ok: false,
-      stderr: 'GitHub response exceeded the bounded collection limit; partial JSON was not used.',
-    }, generatedAt);
+  if (!result.ok || result.truncated) {
+    return buildFailurePacket(target, summarizeCollectionFailure(result), generatedAt);
   }
 
   const parsed = parseJsonObject<IssueView>(result.stdout);
   if (!parsed.ok) {
-    const failure: ReadOnlyCommandResult & { name: string; command: string } = { ...result, ok: false, stderr: parsed.error, name: result.name, command: result.command };
-    return buildFailurePacket(target, failure, generatedAt);
+    return buildFailurePacket(target, summarizeCollectionFailure(result, 'invalidJson'), generatedAt);
   }
 
   const issue = parsed.value;
   const provenance = resolveGitHubSourceProvenance('issue', issue.url, issue.number);
-  if (!provenance.ok) {
-    return buildFailurePacket(target, { ...result, ok: false, stderr: `Source provenance validation failed: ${provenance.error}.` }, generatedAt);
-  }
-  const targetValidation = validateExplicitSourceTarget(target, provenance.value);
-  if (!targetValidation.ok) {
-    return buildFailurePacket(target, { ...result, ok: false, stderr: `Source provenance validation failed: ${targetValidation.error}.` }, generatedAt);
+  if (!provenance.ok || !validateExplicitSourceTarget(target, provenance.value).ok) {
+    return buildFailurePacket(target, summarizeCollectionFailure(result, 'provenance'), generatedAt);
   }
   const gitRoot = run('git root', ['git', 'rev-parse', '--show-toplevel'], runCommand, cwd);
   const gitRemotes = run('git remotes', ['git', 'remote', '-v'], runCommand, cwd);

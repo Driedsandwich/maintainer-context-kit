@@ -73,3 +73,28 @@ test('email-like detection keeps its coverage', () => {
   }
   assert.equal(runPreflight('Reach user@localhost for local testing.', GENERATED_AT).findings.some((finding) => finding.id === 'email-like'), false);
 });
+
+test('redaction preserves the order of overlapping and neighboring matches', () => {
+  const runUrl = 'https://github.com/example/repo/actions/runs/12345678901';
+  const source = `Contact password="other.person@example.test"first.person@example.test; phones +12025550123 +12025550124; run ${runUrl}.`;
+  assert.equal(redactSensitiveText(source), `Contact [credential-assignment]firs…test; phones +120…0123 +120…0124; run ${runUrl}.`);
+});
+
+test('redaction copies a bounded amount of text for many phone matches', () => {
+  const source = '+12025550123; '.repeat(128);
+  const { slice } = String.prototype;
+  let copiedCharacters = 0;
+  let redacted: string;
+  try {
+    String.prototype.slice = function (start?: number, end?: number): string {
+      const portion = slice.call(this, start, end);
+      copiedCharacters += portion.length;
+      return portion;
+    };
+    redacted = redactSensitiveText(source);
+  } finally {
+    String.prototype.slice = slice;
+  }
+  assert.equal(redacted, '+120…0123; '.repeat(128));
+  assert.ok(copiedCharacters <= 4 * source.length, `copied ${copiedCharacters} characters for ${source.length} input characters`);
+});

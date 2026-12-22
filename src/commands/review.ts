@@ -1,9 +1,10 @@
 import { VERSION } from '../version.ts';
-import { runPreflight, redactDiagnosticText, redactSensitiveText } from '../packet/preflight.ts';
+import { runPreflight, redactSensitiveText } from '../packet/preflight.ts';
 import { renderMaintainerTaskPacket } from '../packet/renderMaintainerTaskPacket.ts';
 import type { MaintainerTaskPacket } from '../packet/types.ts';
 import { parseJsonObject } from '../utils/safeJson.ts';
 import { runReadOnlyCommand, type ReadOnlyCommandResult, type ReadOnlyCommandRunner } from '../shell/runReadOnlyCommand.ts';
+import { summarizeCollectionFailure } from '../shell/summarizeCollectionFailure.ts';
 import { buildRepositoryVerificationSteps, targetMatchesLocalGitHubRepository, UNCONFIRMED_REPOSITORY_VERIFICATION } from './repositoryVerificationPlan.ts';
 import { failureTargetLabel, resolveGitHubSourceProvenance, sourceLabel, validateExplicitSourceTarget } from './sourceProvenance.ts';
 
@@ -45,17 +46,8 @@ function run(name: string, argv: readonly string[], runCommand: ReadOnlyCommandR
   return { ...runCommand(argv, { cwd, maxOutputChars: 10000 }), name };
 }
 
-function summarizeCommand(result: ReadOnlyCommandResult & { name: string }): string {
-  if (!result.allowed) return `${result.name}: blocked by policy (${result.reason}).`;
-  if (!result.ok) {
-    const detail = result.error || result.stderr.trim() || `exit ${result.exitCode ?? 'unknown'}`;
-    return `${result.name}: unavailable or failed (${redactDiagnosticText(detail)}).`;
-  }
-  return `${result.name}: available.`;
-}
-
 function excerpt(text: string | undefined, maxLength = 700): string {
-  const normalized = redactSensitiveText((text ?? '').replace(/\s+/g, ' ').trim());
+  const normalized = redactSensitiveText(text ?? '').replace(/\s+/g, ' ').trim();
   if (!normalized) return '(empty)';
   return normalized.length <= maxLength ? normalized : `${normalized.slice(0, maxLength)}… [excerpt truncated]`;
 }
@@ -94,13 +86,8 @@ function summarizeReviews(reviews: PullRequestView['reviews']): string[] {
   });
 }
 
-function failurePreflightText(target: string, result: ReadOnlyCommandResult): string {
-  return [target, result.reason, result.error, result.stderr].filter(Boolean).join('\n');
-}
-
-function buildFailurePacket(target: string, result: ReadOnlyCommandResult & { name: string }, generatedAt: string): MaintainerTaskPacket {
-  const failureText = summarizeCommand(result);
-  const preflight = runPreflight(failurePreflightText(target, result), generatedAt);
+function buildFailurePacket(target: string, failureText: string, generatedAt: string): MaintainerTaskPacket {
+  const preflight = runPreflight(target, generatedAt);
   const safeTarget = failureTargetLabel(target);
   return {
     kind: 'review',
@@ -161,25 +148,16 @@ export function buildPullRequestReviewPacket(target: string, options: ReviewOpti
   const runCommand = options.runCommand ?? runReadOnlyCommand;
   const fields = 'number,title,state,author,isDraft,baseRefName,headRefName,mergeable,reviewDecision,additions,deletions,changedFiles,files,comments,reviews,statusCheckRollup,body,createdAt,updatedAt,url';
   const result = run('gh pr view', ['gh', 'pr', 'view', target, '--json', fields, '--jq', PULL_REQUEST_VIEW_PROJECTION], runCommand, cwd);
-  if (!result.ok) return buildFailurePacket(target, result, generatedAt);
-  if (result.truncated) {
-    return buildFailurePacket(target, {
-      ...result,
-      ok: false,
-      stderr: 'GitHub response exceeded the bounded collection limit; partial JSON was not used.',
-    }, generatedAt);
+  if (!result.ok || result.truncated) {
+    return buildFailurePacket(target, summarizeCollectionFailure(result), generatedAt);
   }
   const parsed = parseJsonObject<PullRequestView>(result.stdout);
-  if (!parsed.ok) return buildFailurePacket(target, { ...result, ok: false, stderr: parsed.error }, generatedAt);
+  if (!parsed.ok) return buildFailurePacket(target, summarizeCollectionFailure(result, 'invalidJson'), generatedAt);
 
   const pr = parsed.value;
   const provenance = resolveGitHubSourceProvenance('pull_request', pr.url, pr.number);
-  if (!provenance.ok) {
-    return buildFailurePacket(target, { ...result, ok: false, stderr: `Source provenance validation failed: ${provenance.error}.` }, generatedAt);
-  }
-  const targetValidation = validateExplicitSourceTarget(target, provenance.value);
-  if (!targetValidation.ok) {
-    return buildFailurePacket(target, { ...result, ok: false, stderr: `Source provenance validation failed: ${targetValidation.error}.` }, generatedAt);
+  if (!provenance.ok || !validateExplicitSourceTarget(target, provenance.value).ok) {
+    return buildFailurePacket(target, summarizeCollectionFailure(result, 'provenance'), generatedAt);
   }
   const gitRoot = run('git root', ['git', 'rev-parse', '--show-toplevel'], runCommand, cwd);
   const gitRemotes = run('git remotes', ['git', 'remote', '-v'], runCommand, cwd);

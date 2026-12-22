@@ -1,4 +1,5 @@
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import fs, { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import test from 'node:test';
@@ -107,6 +108,39 @@ test('repository handoff falls back for oversized package metadata', () => {
 
   assert.ok(packet.verificationPlan.includes(UNCONFIRMED_REPOSITORY_VERIFICATION));
   assert.equal(packet.verificationPlan.some((item) => item.startsWith('Run npm ')), false);
+});
+
+test('repository handoff requires exact instruction file identifiers', (t) => {
+  const cwd = mkdtempSync(join(tmpdir(), 'mck-instruction-identity-'));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  writeFileSync(join(cwd, 'AGENTS.md'), '# Synthetic instructions\n');
+  const { lstatSync, fstatSync } = fs;
+  const pathInode = 9007199254740992n;
+  let openedInode = pathInode;
+  t.mock.method(fs, 'lstatSync', (path: fs.PathLike, options?: { bigint?: boolean }) => {
+    const stat = options?.bigint ? lstatSync(path, { bigint: true }) : lstatSync(path);
+    if (path === join(fs.realpathSync(cwd), 'AGENTS.md')) {
+      stat.ino = typeof stat.ino === 'bigint' ? pathInode : Number(pathInode);
+    }
+    return stat;
+  });
+  t.mock.method(fs, 'fstatSync', (fd: number, options?: { bigint?: boolean }) => {
+    const stat = options?.bigint ? fstatSync(fd, { bigint: true }) : fstatSync(fd);
+    stat.ino = typeof stat.ino === 'bigint' ? openedInode : Number(openedInode);
+    return stat;
+  });
+  syncBuiltinESMExports();
+  try {
+    const options = { cwd, runCommand: fakeRunner(cwd) };
+    assert.match(buildRepositoryHandoffPacket(options).repositoryInstructions[0], /AGENTS\.md found.*Synthetic instructions/);
+    openedInode += 1n;
+    assert.deepEqual(buildRepositoryHandoffPacket(options).repositoryInstructions, [
+      'AGENTS.md was skipped because it is not a safe bounded regular file.',
+    ]);
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  }
 });
 
 test('repository handoff skips symlinked instruction files and preserves regular summaries', (t) => {
