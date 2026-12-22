@@ -21,7 +21,7 @@ function asUntrustedList(items: readonly string[]): string {
   if (items.length === 0) {
     return '- None recorded.';
   }
-  const body = asList(items);
+  const body = stripTerminalControls(asList(items));
   const fence = markdownFence(body);
   return [
     UNTRUSTED_CONTENT_NOTICE,

@@ -243,6 +243,32 @@ test('credential assignment redaction still covers an unclosed quoted value', ()
   assert.equal(redacted.includes('abcdefghijklmnop'), false);
 });
 
+test('credential redaction keeps the text after an escaped quoted value', () => {
+  for (const quote of ['"', "'", '`']) {
+    const assignment = `password=${quote}synthetic value\\${quote} sample tail\\\\${quote}; keep this.`;
+    assert.equal(redactSensitiveText(assignment), '[credential-assignment]; keep this.', quote);
+    assert.equal(runPreflight(assignment, GENERATED_AT).status, 'warning', quote);
+  }
+});
+
+test('credential redaction keeps the next line after an unfinished quoted value', () => {
+  const source = 'password="sample text\\\nContinue with the public instructions.';
+  assert.equal(redactSensitiveText(source), '[credential-assignment]\nContinue with the public instructions.');
+  assert.equal(runPreflight(source, GENERATED_AT).status, 'warning');
+
+  const triage = buildIssueTriagePacket('123', { generatedAt: GENERATED_AT, runCommand: issueRunner({ body: source }) });
+  const review = buildPullRequestReviewPacket('7', { generatedAt: GENERATED_AT, runCommand: reviewRunner({ body: source }) });
+  for (const packet of [triage, review]) {
+    assert.ok(packet.currentContext.includes('Body excerpt: [credential-assignment] Continue with the public instructions.'));
+  }
+});
+
+test('credential redaction preserves unquoted prose and code examples', () => {
+  const source = 'API key: use the demo placeholder. Example: token = env.TOKEN; and password = prompt();';
+  assert.equal(redactSensitiveText(source), source);
+  assert.equal(runPreflight(source, GENERATED_AT).status, 'pass');
+});
+
 test('credential assignment detection covers prefixed key names', () => {
   const value = 'SYNTHETICVALUEABCDEFGHIJ';
   for (const key of ['access_token', 'GITHUB_TOKEN', 'client_secret', 'db-password']) {
@@ -299,7 +325,7 @@ test('handoff diagnostics do not expose absolute paths outside the home director
   }
 });
 
-test('triage and review diagnostics redact absolute paths but keep URLs and relative paths', () => {
+test('triage and review diagnostics keep guidance without paths or URLs from subprocesses', () => {
   const detail = [
     "fatal: cannot read '/srv/example-org/cache/state.json'",
     'see https://docs.example.com/guide/setup-steps',
@@ -307,17 +333,70 @@ test('triage and review diagnostics redact absolute paths but keep URLs and rela
     'or D:\\build\\agent\\work\\log.txt',
   ].join('; ');
   const runner: ReadOnlyCommandRunner = (argv) => fail(argv, detail);
-  const triage = JSON.stringify(buildIssueTriagePacket('123', { generatedAt: GENERATED_AT, runCommand: runner }));
-  const review = JSON.stringify(buildPullRequestReviewPacket('7', { generatedAt: GENERATED_AT, runCommand: runner }));
+  const triage = buildIssueTriagePacket('123', { generatedAt: GENERATED_AT, runCommand: runner });
+  const review = buildPullRequestReviewPacket('7', { generatedAt: GENERATED_AT, runCommand: runner });
 
-  for (const serialized of [triage, review]) {
+  for (const [packet, operation] of [[triage, 'gh issue view'], [review, 'gh pr view']] as const) {
+    const serialized = JSON.stringify(packet);
     assert.equal(serialized.includes('/srv/example-org/cache/state.json'), false);
     assert.equal(serialized.includes('build\\\\agent\\\\work'), false);
-    assert.ok(serialized.includes('https://docs.example.com/guide/setup-steps'));
-    assert.ok(serialized.includes('docs/setup-guide.md'));
-    assert.ok(serialized.includes('example-owner/example-repo'));
+    assert.equal(serialized.includes('https://docs.example.com/guide/setup-steps'), false);
+    assert.equal(serialized.includes('docs/setup-guide.md'), false);
+    assert.equal(serialized.includes('example-owner/example-repo'), false);
+    const output = capture(packet);
+    assert.equal(output.code, 0);
+    assert.ok(output.stdout.includes(`${operation}: unavailable or failed (exit 1). Run mck doctor --json`));
   }
 });
+
+for (const [kind, operation, build] of [
+  ['handoff', 'gh repo view', (cwd: string, runCommand: ReadOnlyCommandRunner) => buildRepositoryHandoffPacket({ cwd, runCommand })],
+  ['triage', 'gh issue view', (cwd: string, runCommand: ReadOnlyCommandRunner) => buildIssueTriagePacket('123', { cwd, runCommand })],
+  ['review', 'gh pr view', (cwd: string, runCommand: ReadOnlyCommandRunner) => buildPullRequestReviewPacket('7', { cwd, runCommand })],
+] as const) {
+  test(`${kind} collection failures report safe diagnostics and next steps`, (t) => {
+    const cwd = mkdtempSync(join(tmpdir(), 'mck-collection-'));
+    t.after(() => rmSync(cwd, { recursive: true, force: true }));
+    const fixtures = [
+      { stderr: 'Run gh auth login. demo.contact@example.test', exitCode: 4, hint: 'Run gh auth login' },
+      { stderr: 'HTTP 404: demo.contact@example.test', exitCode: 1, hint: 'Check the target and your access' },
+      { errorCode: 'ETIMEDOUT', error: 'Synthetic internal detail', exitCode: null, hint: 'Check your connection and retry' },
+      { errorCode: 'ENOENT', error: 'Synthetic internal detail', exitCode: null, hint: 'installed and available on PATH' },
+      { stderr: 'demo.contact@example.test', exitCode: 2, hint: 'Run mck doctor --json' },
+      { allowed: false, exitCode: null, reason: 'Synthetic internal detail', hint: 'Check the command and target' },
+    ];
+    for (const { hint, ...result } of fixtures) {
+      const packet = build(cwd, (argv) => ({
+        ...fail(argv, ''), stdout: 'demo.contact@example.test', ...result,
+      }));
+      const context = packet.currentContext.join('\n');
+      assert.ok(context.includes(operation));
+      if (result.allowed !== false) {
+        assert.ok(context.includes(result.exitCode === null ? 'no exit status' : `exit ${result.exitCode}`));
+      }
+      assert.ok(context.includes(hint), hint);
+      assert.equal(packet.preflight.status, 'pass');
+      assert.doesNotMatch(JSON.stringify(packet), /Synthetic internal detail|demo\.contact@example\.test/);
+    }
+  });
+
+  test(`${kind} reports unreadable responses with fixed guidance`, (t) => {
+    const cwd = mkdtempSync(join(tmpdir(), 'mck-response-'));
+    t.after(() => rmSync(cwd, { recursive: true, force: true }));
+    const packet = build(cwd, (argv) => argv[0] === 'gh' ? ok(argv, 'demo.contact@example.test') : fail(argv, ''));
+    const diagnostic = packet.currentContext.find((item) => item.includes(operation));
+    assert.match(diagnostic ?? '', /exit 0.*invalid JSON.*retry/);
+    assert.equal(packet.preflight.status, 'pass');
+    assert.doesNotMatch(JSON.stringify(packet), /demo\.contact@example\.test/);
+
+    const bounded = build(cwd, (argv) => argv[0] === 'gh'
+      ? { ...ok(argv, 'demo.contact@example.test'), truncated: true }
+      : fail(argv, ''));
+    const boundedDiagnostic = bounded.currentContext.find((item) => item.includes(operation));
+    assert.match(boundedDiagnostic ?? '', /exit 0.*bounded collection limit.*Inspect the requested content/);
+    assert.equal(bounded.preflight.status, 'pass');
+  });
+}
 
 // --- Instruction heading size ----------------------------------------------
 

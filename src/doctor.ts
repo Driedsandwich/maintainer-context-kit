@@ -5,6 +5,7 @@ import {
   type ReadOnlyCommandRunner,
 } from './shell/runReadOnlyCommand.ts';
 import { parseJsonObject } from './utils/safeJson.ts';
+import { stripTerminalControls } from './packet/preflight.ts';
 
 export type DoctorStatus = 'pass' | 'warn' | 'fail';
 
@@ -295,7 +296,7 @@ export function formatDoctorReport(report: DoctorReport): string {
     .join('\n');
   const limitations = report.limitations.map((item) => `- ${item}`).join('\n');
 
-  return [
+  return stripTerminalControls([
     'mck doctor',
     '',
     `Project: ${report.project}`,
@@ -308,5 +309,5 @@ export function formatDoctorReport(report: DoctorReport): string {
     '',
     'Limitations:',
     limitations,
-  ].join('\n');
+  ].join('\n'));
 }

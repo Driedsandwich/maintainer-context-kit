@@ -1,11 +1,12 @@
 import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync } from 'node:fs';
 import { isAbsolute, join, relative, sep } from 'node:path';
 import { VERSION } from '../version.ts';
-import { runPreflight, redactDiagnosticText, redactSensitiveText } from '../packet/preflight.ts';
+import { runPreflight, redactSensitiveText } from '../packet/preflight.ts';
 import { renderMaintainerTaskPacket } from '../packet/renderMaintainerTaskPacket.ts';
 import type { MaintainerTaskPacket } from '../packet/types.ts';
 import { parseJsonArray, parseJsonObject } from '../utils/safeJson.ts';
 import { runReadOnlyCommand, type ReadOnlyCommandResult, type ReadOnlyCommandRunner } from '../shell/runReadOnlyCommand.ts';
+import { summarizeCollectionFailure } from '../shell/summarizeCollectionFailure.ts';
 import { buildRepositoryVerificationSteps, repositoryNameMatchesLocalGitHubRepository, UNCONFIRMED_REPOSITORY_VERIFICATION } from './repositoryVerificationPlan.ts';
 
 export type HandoffOptions = {
@@ -41,32 +42,18 @@ type InstructionReadResult =
   | { status: 'missing' | 'unsafe' }
   | { status: 'ok'; content: string };
 
-function commandLine(argv: readonly string[]): string {
-  return argv.join(' ');
-}
+type CollectionResult = ReadOnlyCommandResult & { name: string };
 
 function run(
   name: string,
   argv: readonly string[],
   runCommand: ReadOnlyCommandRunner,
   cwd: string,
-): ReadOnlyCommandResult & { name: string; command: string } {
+): CollectionResult {
   return {
     ...runCommand(argv, { cwd, maxOutputChars: 6000 }),
     name,
-    command: commandLine(argv),
   };
-}
-
-function summarizeCommand(result: ReadOnlyCommandResult & { name: string; command: string }): string {
-  if (!result.allowed) {
-    return `${result.name}: blocked by policy (${result.reason}).`;
-  }
-  if (!result.ok) {
-    const detail = result.error || result.stderr.trim() || `exit ${result.exitCode ?? 'unknown'}`;
-    return `${result.name}: unavailable or failed (${redactDiagnosticText(detail)}).`;
-  }
-  return `${result.name}: available.`;
 }
 
 function summarizeGitStatus(stdout: string): string {
@@ -74,9 +61,9 @@ function summarizeGitStatus(stdout: string): string {
   return count === 0 ? 'Working tree appears clean.' : `Working tree has ${count} changed path(s).`;
 }
 
-function summarizeGitBranch(result: ReadOnlyCommandResult & { name: string; command: string }): string {
+function summarizeGitBranch(result: CollectionResult): string {
   if (!result.ok) {
-    return summarizeCommand(result);
+    return summarizeCollectionFailure(result);
   }
   return result.stdout.trim()
     ? 'Current branch detected; branch name is not printed.'
@@ -104,7 +91,7 @@ function isWithinRepositoryRoot(repositoryRoot: string, resolvedPath: string): b
 function readInstructionFile(repositoryRoot: string, relativePath: string): InstructionReadResult {
   const candidatePath = join(repositoryRoot, relativePath);
   try {
-    const entry = lstatSync(candidatePath);
+    const entry = lstatSync(candidatePath, { bigint: true });
     if (entry.isSymbolicLink() || !entry.isFile()) {
       return { status: 'unsafe' };
     }
@@ -118,7 +105,7 @@ function readInstructionFile(repositoryRoot: string, relativePath: string): Inst
     const nonBlocking = typeof constants.O_NONBLOCK === 'number' ? constants.O_NONBLOCK : 0;
     const descriptor = openSync(resolvedPath, constants.O_RDONLY | noFollow | nonBlocking);
     try {
-      const opened = fstatSync(descriptor);
+      const opened = fstatSync(descriptor, { bigint: true });
       if (!opened.isFile() || opened.dev !== entry.dev || opened.ino !== entry.ino || opened.size > MAX_INSTRUCTION_BYTES) {
         return { status: 'unsafe' };
       }
@@ -190,17 +177,13 @@ function collectInstructionSummaries(cwd: string): { summaries: string[]; rawHea
   };
 }
 
-function failurePreflightText(result: ReadOnlyCommandResult): string {
-  return result.ok ? '' : [result.reason, result.error, result.stderr].filter(Boolean).join('\n');
-}
-
-function repoViewContext(stdout: string): { source: string; context: string[]; raw: string } {
-  const parsed = parseJsonObject<RepoView>(stdout);
-  if (!parsed.ok) {
+function repoViewContext(result: CollectionResult): { source: string; context: string[]; raw: string; repositoryName?: string } {
+  const parsed = result.ok && !result.truncated ? parseJsonObject<RepoView>(result.stdout) : undefined;
+  if (!parsed?.ok) {
     return {
       source: 'local/repository',
-      context: [`Could not parse gh repo metadata: ${parsed.error}`],
-      raw: stdout,
+      context: [summarizeCollectionFailure(result, parsed ? 'invalidJson' : undefined)],
+      raw: '',
     };
   }
 
@@ -211,35 +194,36 @@ function repoViewContext(stdout: string): { source: string; context: string[]; r
   return {
     source: repo,
     context: [`GitHub repository: ${repo}.`, `Default branch: ${branch}.`, `Visibility: ${visibility}.`],
-    raw: stdout,
+    raw: result.stdout,
+    repositoryName: parsed.value.nameWithOwner,
   };
 }
 
-function issueSummaries(stdout: string): { summaries: string[]; raw: string } {
-  const parsed = parseJsonArray<IssueSummary>(stdout);
-  if (!parsed.ok) {
-    return { summaries: [`Could not parse open issue list: ${parsed.error}`], raw: stdout };
+function issueSummaries(result: CollectionResult): { summaries: string[]; raw: string } {
+  const parsed = result.ok && !result.truncated ? parseJsonArray<IssueSummary>(result.stdout) : undefined;
+  if (!parsed?.ok) {
+    return { summaries: [summarizeCollectionFailure(result, parsed ? 'invalidJson' : undefined)], raw: '' };
   }
   if (parsed.value.length === 0) {
-    return { summaries: ['No open issues returned by GitHub CLI.'], raw: stdout };
+    return { summaries: ['No open issues returned by GitHub CLI.'], raw: result.stdout };
   }
   return {
     summaries: parsed.value.map((issue) => `#${issue.number ?? '?'} ${redactSensitiveText(issue.title ?? '(untitled)')}${issue.updatedAt ? ` — updated ${issue.updatedAt}` : ''}`),
-    raw: stdout,
+    raw: result.stdout,
   };
 }
 
-function prSummaries(stdout: string): { summaries: string[]; raw: string } {
-  const parsed = parseJsonArray<PullRequestSummary>(stdout);
-  if (!parsed.ok) {
-    return { summaries: [`Could not parse open pull request list: ${parsed.error}`], raw: stdout };
+function prSummaries(result: CollectionResult): { summaries: string[]; raw: string } {
+  const parsed = result.ok && !result.truncated ? parseJsonArray<PullRequestSummary>(result.stdout) : undefined;
+  if (!parsed?.ok) {
+    return { summaries: [summarizeCollectionFailure(result, parsed ? 'invalidJson' : undefined)], raw: '' };
   }
   if (parsed.value.length === 0) {
-    return { summaries: ['No open pull requests returned by GitHub CLI.'], raw: stdout };
+    return { summaries: ['No open pull requests returned by GitHub CLI.'], raw: result.stdout };
   }
   return {
     summaries: parsed.value.map((pr) => `#${pr.number ?? '?'} ${redactSensitiveText(pr.title ?? '(untitled)')}${pr.isDraft ? ' [draft]' : ''}${pr.updatedAt ? ` — updated ${pr.updatedAt}` : ''}`),
-    raw: stdout,
+    raw: result.stdout,
   };
 }
 
@@ -334,37 +318,32 @@ export function buildRepositoryHandoffPacket(options: HandoffOptions = {}): Main
   const ghIssues = run('gh issue list', ['gh', 'issue', 'list', '--state', 'open', '--limit', '10', '--json', 'number,title,updatedAt'], runCommand, cwd);
   const ghPrs = run('gh pr list', ['gh', 'pr', 'list', '--state', 'open', '--limit', '10', '--json', 'number,title,isDraft,updatedAt'], runCommand, cwd);
 
-  const repoInfo = ghRepo.ok ? repoViewContext(ghRepo.stdout) : { source: 'local/repository', context: [summarizeCommand(ghRepo)], raw: ghRepo.stdout };
-  const issueInfo = ghIssues.ok ? issueSummaries(ghIssues.stdout) : { summaries: [summarizeCommand(ghIssues)], raw: ghIssues.stdout };
-  const prInfo = ghPrs.ok ? prSummaries(ghPrs.stdout) : { summaries: [summarizeCommand(ghPrs)], raw: ghPrs.stdout };
+  const repoInfo = repoViewContext(ghRepo);
+  const issueInfo = issueSummaries(ghIssues);
+  const prInfo = prSummaries(ghPrs);
   const instructionInfo = collectInstructionSummaries(gitRoot.ok && gitRoot.stdout.trim() ? gitRoot.stdout.trim() : cwd);
 
   const rawForPreflight = [
-    gitRoot.stdout,
-    gitBranch.stdout,
-    gitStatus.stdout,
-    ghRepo.stdout,
-    ghIssues.stdout,
-    ghPrs.stdout,
-    gitRemoteNames(gitRemotes.stdout).join('\n'),
+    ...[gitRoot, gitBranch, gitStatus].filter((result) => result.ok).map((result) => result.stdout),
+    repoInfo.raw,
+    issueInfo.raw,
+    prInfo.raw,
+    gitRemotes.ok ? gitRemoteNames(gitRemotes.stdout).join('\n') : '',
     instructionInfo.rawHeadings.join('\n'),
-    ...[gitRoot, gitBranch, gitStatus, gitRemotes, ghRepo, ghIssues, ghPrs].map(failurePreflightText),
   ].join('\n');
 
   const preflight = runPreflight(rawForPreflight, generatedAt);
 
   const currentContext = [
     ...repoInfo.context,
-    summarizeCommand(gitRoot),
+    gitRoot.ok ? 'git root: available.' : summarizeCollectionFailure(gitRoot),
     summarizeGitBranch(gitBranch),
-    gitStatus.ok ? summarizeGitStatus(gitStatus.stdout) : summarizeCommand(gitStatus),
-    gitRemotes.ok ? summarizeGitRemotes(gitRemotes.stdout) : summarizeCommand(gitRemotes),
+    gitStatus.ok ? summarizeGitStatus(gitStatus.stdout) : summarizeCollectionFailure(gitStatus),
+    gitRemotes.ok ? summarizeGitRemotes(gitRemotes.stdout) : summarizeCollectionFailure(gitRemotes),
   ];
-  const parsedRepo = ghRepo.ok ? parseJsonObject<RepoView>(ghRepo.stdout) : { ok: false as const };
   const localRepositoryConfirmed = gitRoot.ok
     && gitRemotes.ok
-    && parsedRepo.ok
-    && repositoryNameMatchesLocalGitHubRepository(parsedRepo.value.nameWithOwner, gitRemotes.stdout);
+    && repositoryNameMatchesLocalGitHubRepository(repoInfo.repositoryName, gitRemotes.stdout);
   const repositoryRoot = localRepositoryConfirmed ? gitRoot.stdout.trim() || undefined : undefined;
 
   return {

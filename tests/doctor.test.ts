@@ -57,6 +57,30 @@ const fakeRunner: ReadOnlyCommandRunner = (argv) => {
   return ok(argv, outputs[key] ?? '');
 };
 
+test('doctor text keeps readable diagnostics free of terminal controls', () => {
+  const report = buildDoctorReport({
+    nodeVersion: 'v26.\u000113.0',
+    runCommand: (argv) => {
+      const key = argv.slice(0, 2).join(' ');
+      if (key === 'git version') return ok(argv, 'git version 2.\u000154.0');
+      if (key === 'git remote') return ok(argv, 'ori\u0001gin\texample.invalid (fetch)');
+      if (key === 'gh version') return ok(argv, 'gh version 2.\u000199.0');
+      if (key === 'gh repo') {
+        return ok(argv, JSON.stringify({ nameWithOwner: 'example/re\u0001po', defaultBranchRef: { name: 'ma\u0001in' } }));
+      }
+      return fakeRunner(argv);
+    },
+  });
+  const output = formatDoctorReport(report);
+
+  assert.match(output, /Node: v26\.13\.0/);
+  assert.match(output, /git version 2\.54\.0/);
+  assert.match(output, /gh version 2\.99\.0/);
+  assert.match(output, /remote name\(s\): origin\./);
+  assert.match(output, /Repository: example\/repo; default branch: main;/);
+  assert.doesNotMatch(output, /\u0001/);
+});
+
 test('doctor report preserves v0.1 safety mode', () => {
   const report = buildDoctorReport({ runCommand: fakeRunner });
 

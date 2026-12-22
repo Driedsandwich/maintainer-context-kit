@@ -19,6 +19,7 @@ export type ReadOnlyCommandResult = {
   durationMs: number;
   reason: string;
   error?: string;
+  errorCode?: string;
 };
 
 export type ReadOnlyCommandRunner = (
@@ -89,6 +90,7 @@ export function runReadOnlyCommand(
   const stdout = capOutput(normalizeOutput(result.stdout), maxOutputChars);
   const stderr = capOutput(normalizeOutput(result.stderr), maxOutputChars);
   const error = result.error ? result.error.message : undefined;
+  const errorCode = result.error && 'code' in result.error ? result.error.code : undefined;
 
   return {
     argv: normalizedArgv,
@@ -101,5 +103,6 @@ export function runReadOnlyCommand(
     durationMs: Date.now() - startedAt,
     reason: decision.reason,
     error,
+    errorCode: typeof errorCode === 'string' ? errorCode : undefined,
   };
 }

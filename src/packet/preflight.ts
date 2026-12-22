@@ -25,7 +25,7 @@ const privateKeyPattern = new RegExp([
 
 const githubTokenPattern = new RegExp(`\\b${['gh', '[pousr]_'].join('')}[A-Za-z0-9_]{20,}\\b`, 'g');
 const githubFineGrainedTokenPattern = /\bgithub_pat_[A-Za-z0-9_]{20,}\b/g;
-const credentialAssignmentPattern = /(?:(?<![A-Za-z0-9_])(?<![A-Za-z0-9][_-])(?:[A-Za-z0-9]+[_-])+|\b)(?:api[_-]?key|token|secret|password)\b\s*[:=]\s*(?:(['"`])(?:(?!\1)[^\r\n]){12,}\1|['"]?[^\s,;'"`<>{}\[\]()]{12,}['"]?)/gi;
+const credentialAssignmentPattern = /(?:(?<![A-Za-z0-9_])(?<![A-Za-z0-9][_-])(?:[A-Za-z0-9]+[_-])+|\b)(?:api[_-]?key|token|secret|password)\b\s*[:=]\s*(?:(['"`])(?:\\[^\r\n\u2028\u2029]|(?!\1)[^\\\r\n\u2028\u2029])*(?:\1|\\?(?=[\r\n\u2028\u2029]|$))|[^\s,;'"`<>{}\[\]()]{12,}['"]?)/gi;
 const privatePathPattern = /(?<![A-Za-z0-9:/\\])(?:\/(?:Users|home)\/[A-Za-z0-9._-]+(?:\/[^\s/\\,;:'"`<>{}\[\]()!?]+)*(?<!\.)|[A-Za-z]:\\Users\\[A-Za-z0-9._-]+(?:\\[^\s/\\,;:'"`<>{}\[\]()!?]+)*(?<!\.))(?=$|[\s,;:'"`<>{}\[\]()!?.])/gi;
 const phoneLikePattern = /(?<!\d)(?:\+\d[\d\s().-]{8,}\d|\d[\d\s().-]{8,}\d)(?!\d)/g;
 
@@ -201,13 +201,19 @@ export function redactSensitiveText(text: string): string {
   let redacted = stripTerminalControls(text);
   for (const detector of DETECTORS) {
     if (detector.findMatches) {
-      const matches = findDetectorMatches(detector, redacted);
-      for (const match of matches.toReversed()) {
+      const parts: string[] = [];
+      let end = 0;
+      for (const match of findDetectorMatches(detector, redacted)) {
         if (detector.accept && !detector.accept(match.raw, { source: redacted, index: match.index })) {
           continue;
         }
         const replacement = detector.redaction ?? maskSensitiveValue(match.raw);
-        redacted = `${redacted.slice(0, match.index)}${replacement}${redacted.slice(match.index + match.raw.length)}`;
+        parts.push(redacted.slice(end, match.index), replacement);
+        end = match.index + match.raw.length;
+      }
+      if (parts.length > 0) {
+        parts.push(redacted.slice(end));
+        redacted = parts.join('');
       }
       continue;
     }
@@ -246,15 +252,6 @@ function dedupeFindings(findings: readonly PreflightFinding[]): PreflightFinding
     deduped.push(finding);
   }
   return deduped;
-}
-
-const absolutePosixPathPattern = /(?<![A-Za-z0-9:/\\.~_-])\/[^\s/\\,;:'"`<>{}\[\]()!?]+(?:\/[^\s/\\,;:'"`<>{}\[\]()!?]+)+(?<!\.)/g;
-const absoluteWindowsPathPattern = /(?<![A-Za-z0-9])[A-Za-z]:\\[^\s/\\,;:'"`<>{}\[\]()!?]+(?:\\[^\s/\\,;:'"`<>{}\[\]()!?]+)*(?<!\.)/g;
-
-export function redactDiagnosticText(text: string): string {
-  return redactSensitiveText(text)
-    .replace(absolutePosixPathPattern, '[local-path]')
-    .replace(absoluteWindowsPathPattern, '[local-path]');
 }
 
 export function runPreflight(text: string, scannedAt: string = new Date().toISOString()): PreflightResult {

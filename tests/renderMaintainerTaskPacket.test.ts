@@ -56,6 +56,14 @@ test('renderer masks sensitive-looking findings', () => {
   assert.equal(markdown.includes(fakeToken), false);
 });
 
+test('renderer sizes the fence for the sanitized section body', () => {
+  const packet = { ...buildPacket(), currentContext: ['Example: ``\u0001`` and ordinary text.'] };
+  const markdown = renderMaintainerTaskPacket(packet);
+
+  assert.ok(markdown.includes('\n`````text\n- Example: ```` and ordinary text.\n`````\n'));
+  assert.ok(markdown.includes('\n```text\n- No maintainer response yet.\n```\n'));
+});
+
 test('renderer keeps embedded Markdown fences inside untrusted sections', () => {
   for (const embeddedFenceLength of [3, 4, 7]) {
     const embeddedFence = '`'.repeat(embeddedFenceLength);
