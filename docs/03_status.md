@@ -42,7 +42,7 @@ The packet contract version does not imply that an npm package or hosted release
 
 ## Verification baseline
 
-- automated test suite: 95 tests in this local candidate
+- automated test suite: 135 tests in this local candidate
 - demo smoke commands: doctor, handoff, triage, and review
 - workflow permissions: read-only `contents`
 - GitHub Actions dependencies: full commit SHA pins with weekly update monitoring

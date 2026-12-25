@@ -17,7 +17,7 @@
 - No shell-mediated subprocess execution
 - No external LLM API calls
 - No raw blocking fixture in output, errors, or finding excerpts
-- No raw local path, branch name, remote URL, or authentication value in packets
+- No raw local path, current local branch name, Git remote URL, or authentication value in packets (pull request base/head branch names and the default branch name are included)
 - No claim of complete secret, PII, or prompt-injection protection
 - Human review required before saving or sharing output
 
