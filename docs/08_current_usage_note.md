@@ -17,7 +17,7 @@ node src/cli.ts --help
 node src/cli.ts --version
 ```
 
-`doctor` checks the local environment without printing raw local paths or branch names. `handoff`, `triage`, and `review` create bounded packets from read-only context. Demo commands use synthetic public-safe data.
+`doctor` checks the local environment without printing raw local paths or the current local branch name. `handoff`, `triage`, and `review` create bounded packets from read-only context. Demo commands use synthetic public-safe data.
 
 Live commands require `gh` authentication and a repository context that matches the requested target. When a repository-specific verification command cannot be established from local evidence, the packet uses a general instruction to follow the repository's own documentation.
 

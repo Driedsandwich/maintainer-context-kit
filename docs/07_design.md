@@ -19,8 +19,8 @@ maintainer request
 
 - GitHub and repository text is untrusted data.
 - Product subprocesses pass through a central read-only command policy and use `shell: false`.
-- `gh api` is restricted to a narrow REST GET allowlist.
-- Raw local paths, branch names, remote URLs, and authentication values are not packet content.
+- `gh api` is restricted to one REST endpoint per call, GET only, with an allowlist of flags and no GraphQL; the endpoint itself is not allowlisted.
+- Raw local paths, the current local branch name, Git remote URLs, and authentication values are not packet content. `review` packets do include the pull request's base and head branch names, live `handoff` packets include the repository's default branch name, and live `triage` and `review` packets include the canonical GitHub URL.
 - The preflight gate reduces obvious exposure but is not a complete scanner.
 - Verification commands are suggested only when the target repository can be matched to local evidence and an allowlisted script exists. Script bodies are never copied into the packet.
 
