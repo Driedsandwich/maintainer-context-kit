@@ -22,6 +22,58 @@ function fail(argv: readonly string[], stderr: string): ReadOnlyCommandResult {
   return { argv: [...argv], allowed: true, ok: false, exitCode: 1, stdout: '', stderr, truncated: false, durationMs: 1, reason: 'test command allowed' };
 }
 
+for (const { name, path, build, fields } of [
+  { name: 'issue body', path: 'issues', build: buildIssueTriagePacket, fields: { body: { text: 'synthetic text' } } },
+  { name: 'issue labels', path: 'issues', build: buildIssueTriagePacket, fields: { labels: [null] } },
+  { name: 'issue comments', path: 'issues', build: buildIssueTriagePacket, fields: { comments: {} } },
+  { name: 'PR file list', path: 'pull', build: buildPullRequestReviewPacket, fields: { files: [null] } },
+  { name: 'PR review author', path: 'pull', build: buildPullRequestReviewPacket, fields: { reviews: [{ author: { login: ['demo-user'] } }] } },
+]) {
+  test(`collection reports unexpected JSON shape for ${name}`, () => {
+    const packet = build('123', {
+      generatedAt: GENERATED_AT,
+      runCommand: (argv) => argv[0] === 'gh'
+        ? ok(argv, JSON.stringify({ url: `https://github.com/example/repo/${path}/123`, number: 123, ...fields }))
+        : fail(argv, 'not available'),
+    });
+    assert.equal(packet.sourceProvenance, undefined);
+    assert.match(packet.currentContext.join('\n'), /unexpected JSON field types/);
+    assert.doesNotMatch(packet.currentContext.join('\n'), /synthetic text|demo-user/);
+  });
+}
+
+test('issue and PR collection require a string source URL', () => {
+  for (const { path, build } of [
+    { path: 'issues', build: buildIssueTriagePacket },
+    { path: 'pull', build: buildPullRequestReviewPacket },
+  ]) {
+    const packet = build('123', {
+      generatedAt: GENERATED_AT,
+      runCommand: (argv) => argv[0] === 'gh'
+        ? ok(argv, JSON.stringify({ url: [`https://github.com/example/repo/${path}/123`], number: 123 }))
+        : fail(argv, 'not available'),
+    });
+    assert.equal(packet.sourceProvenance, undefined);
+    assert.match(packet.currentContext.join('\n'), /GitHub returned an invalid source URL/);
+  }
+});
+
+for (const { name, command, value } of [
+  { name: 'repository metadata', command: 'repo', value: { defaultBranchRef: { name: ['main'] } } },
+  { name: 'open issue list', command: 'issue', value: [null] },
+  { name: 'open pull request list', command: 'pr', value: [{ title: 7 }] },
+]) {
+  test(`collection reports unexpected JSON shape for ${name}`, () => {
+    const packet = buildRepositoryHandoffPacket({
+      generatedAt: GENERATED_AT,
+      runCommand: (argv) => argv[0] === 'gh' && argv[1] === command
+        ? ok(argv, JSON.stringify(value))
+        : fail(argv, 'not available'),
+    });
+    assert.match([...packet.currentContext, ...packet.relatedIssuesOrPrs].join('\n'), /unexpected JSON field types/);
+  });
+}
+
 // Synthetic, non-functional key material. The markers are assembled at runtime
 // so that the fixture itself does not look like a key to repository scanners.
 const KEY_KIND = 'OPENSSH PRIVATE KEY';

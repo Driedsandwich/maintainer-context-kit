@@ -2,7 +2,7 @@ import { VERSION } from '../version.ts';
 import { runPreflight, redactSensitiveText } from '../packet/preflight.ts';
 import { renderMaintainerTaskPacket } from '../packet/renderMaintainerTaskPacket.ts';
 import type { MaintainerTaskPacket } from '../packet/types.ts';
-import { parseJsonObject } from '../utils/safeJson.ts';
+import { matchesJsonShape, parseJsonObject, type JsonObjectShape } from '../utils/safeJson.ts';
 import { runReadOnlyCommand, type ReadOnlyCommandResult, type ReadOnlyCommandRunner } from '../shell/runReadOnlyCommand.ts';
 import { summarizeCollectionFailure } from '../shell/summarizeCollectionFailure.ts';
 import { buildRepositoryVerificationSteps, targetMatchesLocalGitHubRepository, UNCONFIRMED_REPOSITORY_VERIFICATION } from './repositoryVerificationPlan.ts';
@@ -14,6 +14,29 @@ type PrAuthor = { login?: string } | null;
 type PrFile = { path?: string; additions?: number; deletions?: number };
 type PrComment = { author?: PrAuthor; body?: string; createdAt?: string };
 type PrReview = { author?: PrAuthor; body?: string; state?: string; submittedAt?: string };
+
+const PULL_REQUEST_VIEW_SHAPE = {
+  title: 'string',
+  state: 'string',
+  author: { login: 'string' },
+  isDraft: 'boolean',
+  baseRefName: 'string',
+  headRefName: 'string',
+  mergeable: 'string',
+  reviewDecision: 'string',
+  additions: 'number',
+  deletions: 'number',
+  changedFiles: 'number',
+  files: [{ path: 'string', additions: 'number', deletions: 'number' }],
+  comments: [{ author: { login: 'string' }, body: 'string', createdAt: 'string' }],
+  commentCount: 'number',
+  reviews: [{ author: { login: 'string' }, body: 'string', state: 'string', submittedAt: 'string' }],
+  reviewCount: 'number',
+  statusCheckCount: 'number',
+  body: 'string',
+  createdAt: 'string',
+  updatedAt: 'string',
+} satisfies JsonObjectShape;
 
 type PullRequestView = {
   number?: number;
@@ -41,15 +64,20 @@ type PullRequestView = {
 };
 
 const PULL_REQUEST_VIEW_PROJECTION = '{number,title,state,author,isDraft,baseRefName,headRefName,mergeable,reviewDecision,additions,deletions,changedFiles,files:[(.files // [])[:20][]|{path,additions,deletions}],commentCount:((.comments // [])|length),comments:[(.comments // [])[:3][]|{author,body:((.body // "")[0:1000]),createdAt}],reviewCount:((.reviews // [])|length),reviews:[(.reviews // [])[:3][]|{author,body:((.body // "")[0:1000]),state,submittedAt}],statusCheckCount:((.statusCheckRollup // [])|length),body:((.body // "")[0:2000]),createdAt,updatedAt,url}';
+// A projected code point may occupy up to six characters in escaped JSON.
+const PULL_REQUEST_VIEW_MAX_OUTPUT_CHARS = 64_000;
 
-function run(name: string, argv: readonly string[], runCommand: ReadOnlyCommandRunner, cwd: string): ReadOnlyCommandResult & { name: string } {
-  return { ...runCommand(argv, { cwd, maxOutputChars: 10000 }), name };
+function run(name: string, argv: readonly string[], runCommand: ReadOnlyCommandRunner, cwd: string, maxOutputChars = 10000): ReadOnlyCommandResult & { name: string } {
+  return { ...runCommand(argv, { cwd, maxOutputChars }), name };
 }
 
 function excerpt(text: string | undefined, maxLength = 700): string {
   const normalized = redactSensitiveText(text ?? '').replace(/\s+/g, ' ').trim();
   if (!normalized) return '(empty)';
-  return normalized.length <= maxLength ? normalized : `${normalized.slice(0, maxLength)}… [excerpt truncated]`;
+  if (normalized.length <= maxLength) return normalized;
+  const boundary = normalized.codePointAt(maxLength - 1) ?? 0;
+  const end = boundary > 0xffff ? maxLength - 1 : maxLength;
+  return `${normalized.slice(0, end)}… [excerpt truncated]`;
 }
 
 function summarizeFiles(files: PullRequestView['files'], changedFiles?: number): string[] {
@@ -147,7 +175,7 @@ export function buildPullRequestReviewPacket(target: string, options: ReviewOpti
   const cwd = options.cwd ?? process.cwd();
   const runCommand = options.runCommand ?? runReadOnlyCommand;
   const fields = 'number,title,state,author,isDraft,baseRefName,headRefName,mergeable,reviewDecision,additions,deletions,changedFiles,files,comments,reviews,statusCheckRollup,body,createdAt,updatedAt,url';
-  const result = run('gh pr view', ['gh', 'pr', 'view', target, '--json', fields, '--jq', PULL_REQUEST_VIEW_PROJECTION], runCommand, cwd);
+  const result = run('gh pr view', ['gh', 'pr', 'view', target, '--json', fields, '--jq', PULL_REQUEST_VIEW_PROJECTION], runCommand, cwd, PULL_REQUEST_VIEW_MAX_OUTPUT_CHARS);
   if (!result.ok || result.truncated) {
     return buildFailurePacket(target, summarizeCollectionFailure(result), generatedAt);
   }
@@ -160,6 +188,9 @@ export function buildPullRequestReviewPacket(target: string, options: ReviewOpti
   if (!provenance.ok || !validation.ok) {
     const error = validation.ok ? undefined : validation.error;
     return buildFailurePacket(target, summarizeCollectionFailure(result, 'provenance', error), generatedAt);
+  }
+  if (!matchesJsonShape(pr, PULL_REQUEST_VIEW_SHAPE)) {
+    return buildFailurePacket(target, summarizeCollectionFailure(result, 'invalidShape'), generatedAt);
   }
   const gitRoot = run('git root', ['git', 'rev-parse', '--show-toplevel'], runCommand, cwd);
   const gitRemotes = run('git remotes', ['git', 'remote', '-v'], runCommand, cwd);

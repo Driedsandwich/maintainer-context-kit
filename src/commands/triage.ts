@@ -2,7 +2,7 @@ import { VERSION } from '../version.ts';
 import { runPreflight, redactSensitiveText } from '../packet/preflight.ts';
 import { renderMaintainerTaskPacket } from '../packet/renderMaintainerTaskPacket.ts';
 import type { MaintainerTaskPacket } from '../packet/types.ts';
-import { parseJsonObject } from '../utils/safeJson.ts';
+import { matchesJsonShape, parseJsonObject, type JsonObjectShape } from '../utils/safeJson.ts';
 import { runReadOnlyCommand, type ReadOnlyCommandResult, type ReadOnlyCommandRunner } from '../shell/runReadOnlyCommand.ts';
 import { summarizeCollectionFailure } from '../shell/summarizeCollectionFailure.ts';
 import { buildRepositoryVerificationSteps, targetMatchesLocalGitHubRepository, UNCONFIRMED_REPOSITORY_VERIFICATION } from './repositoryVerificationPlan.ts';
@@ -13,6 +13,18 @@ export type TriageOptions = {
   generatedAt?: string;
   runCommand?: ReadOnlyCommandRunner;
 };
+
+const ISSUE_VIEW_SHAPE = {
+  title: 'string',
+  state: 'string',
+  author: { login: 'string' },
+  labels: [{ name: 'string' }],
+  body: 'string',
+  comments: [{ author: { login: 'string' }, body: 'string', createdAt: 'string' }],
+  commentCount: 'number',
+  createdAt: 'string',
+  updatedAt: 'string',
+} satisfies JsonObjectShape;
 
 type IssueView = {
   number?: number;
@@ -29,15 +41,18 @@ type IssueView = {
 };
 
 const ISSUE_VIEW_PROJECTION = '{number,title,state,author,labels,body:((.body // "")[0:2000]),commentCount:((.comments // [])|length),comments:[(.comments // [])[:3][]|{author,body:((.body // "")[0:1000]),createdAt}],url,createdAt,updatedAt}';
+// A projected code point may occupy up to six characters in escaped JSON.
+const ISSUE_VIEW_MAX_OUTPUT_CHARS = 40_000;
 
 function run(
   name: string,
   argv: readonly string[],
   runCommand: ReadOnlyCommandRunner,
   cwd: string,
+  maxOutputChars = 8000,
 ): ReadOnlyCommandResult & { name: string } {
   return {
-    ...runCommand(argv, { cwd, maxOutputChars: 8000 }),
+    ...runCommand(argv, { cwd, maxOutputChars }),
     name,
   };
 }
@@ -50,7 +65,9 @@ function excerpt(text: string | undefined, maxLength = 700): string {
   if (normalized.length <= maxLength) {
     return normalized;
   }
-  return `${normalized.slice(0, maxLength)}… [excerpt truncated]`;
+  const boundary = normalized.codePointAt(maxLength - 1) ?? 0;
+  const end = boundary > 0xffff ? maxLength - 1 : maxLength;
+  return `${normalized.slice(0, end)}… [excerpt truncated]`;
 }
 
 function hasAny(text: string, patterns: readonly RegExp[]): boolean {
@@ -170,7 +187,7 @@ export function buildIssueTriagePacket(target: string, options: TriageOptions = 
   const cwd = options.cwd ?? process.cwd();
   const runCommand = options.runCommand ?? runReadOnlyCommand;
   const fields = 'number,title,state,author,labels,body,comments,url,createdAt,updatedAt';
-  const result = run('gh issue view', ['gh', 'issue', 'view', target, '--json', fields, '--jq', ISSUE_VIEW_PROJECTION], runCommand, cwd);
+  const result = run('gh issue view', ['gh', 'issue', 'view', target, '--json', fields, '--jq', ISSUE_VIEW_PROJECTION], runCommand, cwd, ISSUE_VIEW_MAX_OUTPUT_CHARS);
 
   if (!result.ok || result.truncated) {
     return buildFailurePacket(target, summarizeCollectionFailure(result), generatedAt);
@@ -187,6 +204,9 @@ export function buildIssueTriagePacket(target: string, options: TriageOptions = 
   if (!provenance.ok || !validation.ok) {
     const error = validation.ok ? undefined : validation.error;
     return buildFailurePacket(target, summarizeCollectionFailure(result, 'provenance', error), generatedAt);
+  }
+  if (!matchesJsonShape(issue, ISSUE_VIEW_SHAPE)) {
+    return buildFailurePacket(target, summarizeCollectionFailure(result, 'invalidShape'), generatedAt);
   }
   const gitRoot = run('git root', ['git', 'rev-parse', '--show-toplevel'], runCommand, cwd);
   const gitRemotes = run('git remotes', ['git', 'remote', '-v'], runCommand, cwd);

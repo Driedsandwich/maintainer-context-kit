@@ -3,6 +3,7 @@ import type { ReadOnlyCommandResult } from './runReadOnlyCommand.ts';
 const RESPONSE_FAILURES = {
   bounded: 'GitHub response exceeded the bounded collection limit. Inspect the requested content in GitHub.',
   invalidJson: 'GitHub CLI returned invalid JSON. Check your GitHub CLI setup and retry.',
+  invalidShape: 'GitHub CLI returned unexpected JSON field types. Check your GitHub CLI setup and retry.',
   provenance: 'Check the target and repository, then retry.',
 };
 
