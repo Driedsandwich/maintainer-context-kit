@@ -21,6 +21,10 @@ export function resolveGitHubSourceProvenance(
     return { ok: false, error: 'GitHub returned no source URL' };
   }
 
+  if (typeof sourceUrl !== 'string') {
+    return { ok: false, error: 'GitHub returned an invalid source URL' };
+  }
+
   let parsed: URL;
   try {
     parsed = new URL(sourceUrl);
@@ -86,6 +90,11 @@ export function validateExplicitSourceTarget(
   provenance: GitHubSourceProvenance,
 ): ValidationResult {
   const normalizedTarget = target.trim();
+  if (/^[0-9]+$/.test(normalizedTarget)) {
+    return Number(normalizedTarget) === provenance.number
+      ? { ok: true }
+      : { ok: false, error: 'GitHub returned a source number that does not match the numeric target' };
+  }
   if (!/^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(normalizedTarget)) {
     return { ok: true };
   }

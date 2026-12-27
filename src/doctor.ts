@@ -105,6 +105,15 @@ function checkCommand(
     };
   }
 
+  if (result.truncated) {
+    return {
+      name,
+      status: 'warn',
+      command,
+      detail: 'Command output exceeded the collection limit. The result could not be confirmed.',
+    };
+  }
+
   return { name, command, ...summarize(result.stdout, result.stderr) };
 }
 

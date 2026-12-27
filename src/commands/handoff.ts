@@ -4,7 +4,7 @@ import { VERSION } from '../version.ts';
 import { runPreflight, redactSensitiveText } from '../packet/preflight.ts';
 import { renderMaintainerTaskPacket } from '../packet/renderMaintainerTaskPacket.ts';
 import type { MaintainerTaskPacket } from '../packet/types.ts';
-import { parseJsonArray, parseJsonObject } from '../utils/safeJson.ts';
+import { matchesJsonShape, parseJsonArray, parseJsonObject, type JsonObjectShape } from '../utils/safeJson.ts';
 import { runReadOnlyCommand, type ReadOnlyCommandResult, type ReadOnlyCommandRunner } from '../shell/runReadOnlyCommand.ts';
 import { summarizeCollectionFailure } from '../shell/summarizeCollectionFailure.ts';
 import { buildRepositoryVerificationSteps, repositoryNameMatchesLocalGitHubRepository, UNCONFIRMED_REPOSITORY_VERIFICATION } from './repositoryVerificationPlan.ts';
@@ -35,6 +35,22 @@ type PullRequestSummary = {
   updatedAt?: string;
 };
 
+const REPO_VIEW_SHAPE = {
+  nameWithOwner: 'string',
+  isPrivate: 'boolean',
+  defaultBranchRef: { name: 'string' },
+  url: 'string',
+} satisfies JsonObjectShape;
+const ISSUE_SUMMARY_SHAPE = {
+  number: 'number',
+  title: 'string',
+  updatedAt: 'string',
+} satisfies JsonObjectShape;
+const PULL_REQUEST_SUMMARY_SHAPE = {
+  ...ISSUE_SUMMARY_SHAPE,
+  isDraft: 'boolean',
+} satisfies JsonObjectShape;
+
 const MAX_INSTRUCTION_BYTES = 64 * 1024;
 const UNSAFE_INSTRUCTION_SUMMARY = 'was skipped because it is not a safe bounded regular file.';
 
@@ -56,8 +72,14 @@ function run(
   };
 }
 
-function summarizeGitStatus(stdout: string): string {
-  const count = stdout.trim().split('\n').filter(Boolean).length;
+function summarizeGitStatus(result: CollectionResult): string {
+  if (!result.ok) {
+    return summarizeCollectionFailure(result);
+  }
+  if (result.truncated) {
+    return 'Working tree status exceeded the collection limit. The changed path count is unavailable.';
+  }
+  const count = result.stdout.trim().split('\n').filter(Boolean).length;
   return count === 0 ? 'Working tree appears clean.' : `Working tree has ${count} changed path(s).`;
 }
 
@@ -186,6 +208,13 @@ function repoViewContext(result: CollectionResult): { source: string; context: s
       raw: '',
     };
   }
+  if (!matchesJsonShape(parsed.value, REPO_VIEW_SHAPE)) {
+    return {
+      source: 'local/repository',
+      context: [summarizeCollectionFailure(result, 'invalidShape')],
+      raw: '',
+    };
+  }
 
   const repo = redactSensitiveText(parsed.value.nameWithOwner ?? 'local/repository');
   const branch = redactSensitiveText(parsed.value.defaultBranchRef?.name ?? 'unknown');
@@ -204,6 +233,9 @@ function issueSummaries(result: CollectionResult): { summaries: string[]; raw: s
   if (!parsed?.ok) {
     return { summaries: [summarizeCollectionFailure(result, parsed ? 'invalidJson' : undefined)], raw: '' };
   }
+  if (!parsed.value.every((item) => matchesJsonShape(item, ISSUE_SUMMARY_SHAPE))) {
+    return { summaries: [summarizeCollectionFailure(result, 'invalidShape')], raw: '' };
+  }
   if (parsed.value.length === 0) {
     return { summaries: ['No open issues returned by GitHub CLI.'], raw: result.stdout };
   }
@@ -217,6 +249,9 @@ function prSummaries(result: CollectionResult): { summaries: string[]; raw: stri
   const parsed = result.ok && !result.truncated ? parseJsonArray<PullRequestSummary>(result.stdout) : undefined;
   if (!parsed?.ok) {
     return { summaries: [summarizeCollectionFailure(result, parsed ? 'invalidJson' : undefined)], raw: '' };
+  }
+  if (!parsed.value.every((item) => matchesJsonShape(item, PULL_REQUEST_SUMMARY_SHAPE))) {
+    return { summaries: [summarizeCollectionFailure(result, 'invalidShape')], raw: '' };
   }
   if (parsed.value.length === 0) {
     return { summaries: ['No open pull requests returned by GitHub CLI.'], raw: result.stdout };
@@ -338,7 +373,7 @@ export function buildRepositoryHandoffPacket(options: HandoffOptions = {}): Main
     ...repoInfo.context,
     gitRoot.ok ? 'git root: available.' : summarizeCollectionFailure(gitRoot),
     summarizeGitBranch(gitBranch),
-    gitStatus.ok ? summarizeGitStatus(gitStatus.stdout) : summarizeCollectionFailure(gitStatus),
+    summarizeGitStatus(gitStatus),
     gitRemotes.ok ? summarizeGitRemotes(gitRemotes.stdout) : summarizeCollectionFailure(gitRemotes),
   ];
   const localRepositoryConfirmed = gitRoot.ok

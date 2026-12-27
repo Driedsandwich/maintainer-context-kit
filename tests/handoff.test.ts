@@ -1,12 +1,14 @@
 import fs, { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { buildRepositoryHandoffPacket, buildSyntheticHandoffPacket, renderRepositoryHandoffPacket, renderSyntheticHandoffPacket } from '../src/commands/handoff.ts';
 import { MAX_PACKAGE_JSON_BYTES, UNCONFIRMED_REPOSITORY_VERIFICATION } from '../src/commands/repositoryVerificationPlan.ts';
-import type { ReadOnlyCommandResult, ReadOnlyCommandRunner } from '../src/shell/runReadOnlyCommand.ts';
+import { buildDoctorReport } from '../src/doctor.ts';
+import { runReadOnlyCommand, type ReadOnlyCommandResult, type ReadOnlyCommandRunner } from '../src/shell/runReadOnlyCommand.ts';
 
 function ok(argv: readonly string[], stdout: string): ReadOnlyCommandResult {
   return {
@@ -45,6 +47,38 @@ function fixtureDir(): string {
   writeFileSync(join(dir, 'package-lock.json'), '{}', 'utf8');
   return dir;
 }
+
+function largeWorkingTree(t: TestContext): { cwd: string; runCommand: ReadOnlyCommandRunner } {
+  const cwd = mkdtempSync(join(tmpdir(), 'mck-git-status-'));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const env = { GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null' };
+  const init = spawnSync('git', ['init', '--quiet'], { cwd, env: { ...process.env, ...env }, encoding: 'utf8' });
+  assert.ifError(init.error);
+  assert.equal(init.status, 0, init.stderr);
+
+  for (let index = 0; index < 160; index += 1) {
+    writeFileSync(join(cwd, `synthetic-untracked-file-with-a-long-name-${index}.txt`), '');
+  }
+  const runCommand: ReadOnlyCommandRunner = (argv, options) => argv[0] === 'git'
+    ? runReadOnlyCommand(argv, { ...options, env })
+    : fail(argv, 'not available');
+
+  return { cwd, runCommand };
+}
+
+test('handoff reports truncated Git status without an exact changed path count', (t) => {
+  const packet = buildRepositoryHandoffPacket(largeWorkingTree(t));
+  const context = packet.currentContext.join('\n');
+  assert.match(context, /Working tree status exceeded the collection limit/);
+  assert.doesNotMatch(context, /has \d+ changed path\(s\)/);
+});
+
+test('doctor reports truncated Git status without an exact changed path count', (t) => {
+  const check = buildDoctorReport(largeWorkingTree(t)).checks.find((entry) => entry.name === 'git-working-tree');
+  assert.equal(check?.status, 'warn');
+  assert.match(check?.detail ?? '', /output exceeded the collection limit/);
+  assert.doesNotMatch(check?.detail ?? '', /has \d+ changed path\(s\)/);
+});
 
 function fakeRunner(repoRoot: string, remoteName = 'origin', branchName = 'main'): ReadOnlyCommandRunner {
   return (argv) => {

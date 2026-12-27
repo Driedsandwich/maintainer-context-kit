@@ -53,11 +53,17 @@ node src/cli.ts review <pull-request-number-or-url>
 ```
 
 Numeric issue and pull request targets use the current repository context. A full GitHub URL identifies the target explicitly.
-Live triage and review packets validate the URL returned by GitHub CLI and render the source type, repository, number, and canonical GitHub URL. Missing or inconsistent provenance fails closed as a collection-failure packet instead of producing an attributed content packet.
+Live triage and review packets validate the URL returned by GitHub CLI and render the source type, repository, number, and canonical GitHub URL. For numeric targets, the returned number must also match the requested number. Missing or inconsistent provenance fails closed as a collection-failure packet instead of producing an attributed content packet.
+
+Unexpected GitHub CLI response field types also produce collection-failure packets for triage and review. Handoff reports affected GitHub sources as unavailable and keeps the remaining context.
+
+If Git status output exceeds the collection limit, handoff and doctor report that the changed-path count is unavailable.
 
 ## Safety model
 
 `mck` centralizes subprocess execution behind a fail-closed policy. Local Git collection is restricted to the exact argument shapes used by the product, and GitHub REST access is restricted to validated GET requests. The runner disables optional Git locks, bounds GitHub fields before JSON reaches the MCK Node process, caps rendered excerpts, marks collected content as untrusted, applies best-effort preflight and redaction, and withholds packet stdout when a blocking finding is detected.
+
+Issue and PR collection use separate limits for encoded JSON and rendered excerpts. Excerpt truncation keeps Unicode code points intact.
 
 These controls reduce some obvious risks; they do not prove that a packet is safe to publish. Review every generated packet and use a dedicated secret scanner where appropriate.
 
