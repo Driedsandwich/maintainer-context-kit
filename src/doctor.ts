@@ -83,6 +83,7 @@ function checkCommand(
   runCommand: ReadOnlyCommandRunner,
   summarize: (stdout: string, stderr: string) => { status: DoctorStatus; detail: string },
   options: DoctorOptions,
+  summarizeTruncated?: (stdout: string) => { status: DoctorStatus; detail: string },
 ): DoctorCheck {
   const result = runCommand(argv, { cwd: options.cwd, maxOutputChars: 4000 });
   const command = commandText(argv);
@@ -108,9 +109,11 @@ function checkCommand(
   if (result.truncated) {
     return {
       name,
-      status: 'warn',
       command,
-      detail: 'Command output exceeded the collection limit. The result could not be confirmed.',
+      ...(summarizeTruncated?.(result.stdout) ?? {
+        status: 'warn',
+        detail: 'Command output exceeded the collection limit. The result could not be confirmed.',
+      }),
     };
   }
 
@@ -126,9 +129,22 @@ function summarizeGitStatus(stdout: string): { status: DoctorStatus; detail: str
   return { status: 'warn', detail: `Working tree has ${changed} changed path(s).` };
 }
 
-function summarizeGitRemote(stdout: string): { status: DoctorStatus; detail: string } {
+function summarizeGitRemote(stdout: string, truncated = false): { status: DoctorStatus; detail: string } {
   const lines = stdout.trim().split('\n').filter(Boolean);
-  const names = new Set(lines.map((line) => line.split(/\s+/)[0]).filter(Boolean));
+  // Git separates the name from its URL with a tab, even if the URL is cut.
+  const names = new Set(lines
+    .filter((line) => !truncated || line.includes('\t'))
+    .map((line) => line.split(/\s+/)[0])
+    .filter(Boolean));
+  if (truncated) {
+    const detected = names.size > 0
+      ? ` Detected at least ${names.size} remote name(s): ${[...names].sort().join(', ')}.`
+      : '';
+    return {
+      status: 'warn',
+      detail: `Command output exceeded the collection limit.${detected} URLs are not printed.`,
+    };
+  }
   if (names.size === 0) {
     return { status: 'warn', detail: 'No git remotes found.' };
   }
@@ -243,8 +259,9 @@ export function buildDoctorReport(options: DoctorOptions = {}): DoctorReport {
       'git-remotes',
       ['git', 'remote', '-v'],
       runCommand,
-      summarizeGitRemote,
+      (stdout) => summarizeGitRemote(stdout),
       options,
+      (stdout) => summarizeGitRemote(stdout, true),
     ),
     checkCommand(
       'gh-version',

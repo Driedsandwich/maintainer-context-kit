@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildDoctorReport, formatDoctorReport } from '../src/doctor.ts';
-import type { ReadOnlyCommandResult, ReadOnlyCommandRunner } from '../src/shell/runReadOnlyCommand.ts';
+import { runReadOnlyCommand, type ReadOnlyCommandResult, type ReadOnlyCommandRunner } from '../src/shell/runReadOnlyCommand.ts';
 
 function ok(argv: readonly string[], stdout: string): ReadOnlyCommandResult {
   return {
@@ -114,6 +114,34 @@ test('doctor report includes read-only environment diagnostics', () => {
   assert.match(text, /mck doctor/);
   assert.match(text, /No GitHub write operation/);
   assert.doesNotMatch(text, /token:|password:/i);
+});
+
+test('doctor keeps confirmed remote names when the remote listing exceeds the collection limit', (t) => {
+  const cwd = mkdtempSync(join(tmpdir(), 'mck-doctor-remotes-'));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const env = { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null' };
+  const commands = [
+    ['init', '--quiet'],
+    ['remote', 'add', 'origin', 'https://github.com/example/repo.git'],
+    ['remote', 'add', 'upstream', `https://github.com/example/${'a'.repeat(2100)}.git`],
+  ];
+  for (const args of commands) {
+    const result = spawnSync('git', args, { cwd, env, encoding: 'utf8' });
+    assert.ifError(result.error);
+    assert.equal(result.status, 0, result.stderr);
+  }
+
+  const report = buildDoctorReport({
+    cwd,
+    runCommand: (argv, options) => argv[1] === 'remote'
+      ? runReadOnlyCommand(argv, { ...options, env })
+      : fakeRunner(argv),
+  });
+  const check = report.checks.find((entry) => entry.name === 'git-remotes');
+  assert.equal(check?.status, 'warn');
+  assert.match(check?.detail ?? '', /output exceeded the collection limit/i);
+  assert.match(check?.detail ?? '', /at least 2 remote name\(s\): origin, upstream\./);
+  assert.doesNotMatch(check?.detail ?? '', /\[output|https:\/\//);
 });
 
 test('doctor report redacts local filesystem paths', () => {
