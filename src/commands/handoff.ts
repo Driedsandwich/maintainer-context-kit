@@ -13,6 +13,7 @@ export type HandoffOptions = {
   cwd?: string;
   generatedAt?: string;
   runCommand?: ReadOnlyCommandRunner;
+  onCollectionFailure?: () => void;
 };
 
 type RepoView = {
@@ -199,20 +200,20 @@ function collectInstructionSummaries(cwd: string): { summaries: string[]; rawHea
   };
 }
 
-function repoViewContext(result: CollectionResult): { source: string; context: string[]; raw: string; repositoryName?: string } {
+function repoViewContext(result: CollectionResult): { source: string; context: string[]; raw: string | null; repositoryName?: string } {
   const parsed = result.ok && !result.truncated ? parseJsonObject<RepoView>(result.stdout) : undefined;
   if (!parsed?.ok) {
     return {
       source: 'local/repository',
       context: [summarizeCollectionFailure(result, parsed ? 'invalidJson' : undefined)],
-      raw: '',
+      raw: null,
     };
   }
   if (!matchesJsonShape(parsed.value, REPO_VIEW_SHAPE)) {
     return {
       source: 'local/repository',
       context: [summarizeCollectionFailure(result, 'invalidShape')],
-      raw: '',
+      raw: null,
     };
   }
 
@@ -228,13 +229,13 @@ function repoViewContext(result: CollectionResult): { source: string; context: s
   };
 }
 
-function issueSummaries(result: CollectionResult): { summaries: string[]; raw: string } {
+function issueSummaries(result: CollectionResult): { summaries: string[]; raw: string | null } {
   const parsed = result.ok && !result.truncated ? parseJsonArray<IssueSummary>(result.stdout) : undefined;
   if (!parsed?.ok) {
-    return { summaries: [summarizeCollectionFailure(result, parsed ? 'invalidJson' : undefined)], raw: '' };
+    return { summaries: [summarizeCollectionFailure(result, parsed ? 'invalidJson' : undefined)], raw: null };
   }
   if (!parsed.value.every((item) => matchesJsonShape(item, ISSUE_SUMMARY_SHAPE))) {
-    return { summaries: [summarizeCollectionFailure(result, 'invalidShape')], raw: '' };
+    return { summaries: [summarizeCollectionFailure(result, 'invalidShape')], raw: null };
   }
   if (parsed.value.length === 0) {
     return { summaries: ['No open issues returned by GitHub CLI.'], raw: result.stdout };
@@ -245,13 +246,13 @@ function issueSummaries(result: CollectionResult): { summaries: string[]; raw: s
   };
 }
 
-function prSummaries(result: CollectionResult): { summaries: string[]; raw: string } {
+function prSummaries(result: CollectionResult): { summaries: string[]; raw: string | null } {
   const parsed = result.ok && !result.truncated ? parseJsonArray<PullRequestSummary>(result.stdout) : undefined;
   if (!parsed?.ok) {
-    return { summaries: [summarizeCollectionFailure(result, parsed ? 'invalidJson' : undefined)], raw: '' };
+    return { summaries: [summarizeCollectionFailure(result, parsed ? 'invalidJson' : undefined)], raw: null };
   }
   if (!parsed.value.every((item) => matchesJsonShape(item, PULL_REQUEST_SUMMARY_SHAPE))) {
-    return { summaries: [summarizeCollectionFailure(result, 'invalidShape')], raw: '' };
+    return { summaries: [summarizeCollectionFailure(result, 'invalidShape')], raw: null };
   }
   if (parsed.value.length === 0) {
     return { summaries: ['No open pull requests returned by GitHub CLI.'], raw: result.stdout };
@@ -356,6 +357,10 @@ export function buildRepositoryHandoffPacket(options: HandoffOptions = {}): Main
   const repoInfo = repoViewContext(ghRepo);
   const issueInfo = issueSummaries(ghIssues);
   const prInfo = prSummaries(ghPrs);
+  if ([gitRoot, gitBranch, gitStatus, gitRemotes].some((result) => !result.ok || result.truncated)
+    || [repoInfo, issueInfo, prInfo].some((info) => info.raw === null)) {
+    options.onCollectionFailure?.();
+  }
   const instructionInfo = collectInstructionSummaries(gitRoot.ok && gitRoot.stdout.trim() ? gitRoot.stdout.trim() : cwd);
 
   const rawForPreflight = [

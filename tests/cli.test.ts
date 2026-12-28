@@ -1,5 +1,10 @@
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { delimiter, join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { fileURLToPath } from 'node:url';
 import { emitPacket, main } from '../src/cli.ts';
 import { buildIssueTriagePacket, buildSyntheticTriagePacket } from '../src/commands/triage.ts';
 import type { ReadOnlyCommandResult, ReadOnlyCommandRunner } from '../src/shell/runReadOnlyCommand.ts';
@@ -33,6 +38,70 @@ function fakeIssueViewRunner(body: string): ReadOnlyCommandRunner {
     }
     return fail(argv, 'not found');
   };
+}
+
+function collectionCli(t: TestContext) {
+  const cwd = mkdtempSync(join(tmpdir(), 'mck-cli-collection-'));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  writeFileSync(join(cwd, 'git'), '#!/bin/sh\nif [ "$1" = rev-parse ]; then pwd; fi\n', { mode: 0o700 });
+  writeFileSync(join(cwd, 'gh'), `#!/bin/sh
+if [ -z "$MCK_TEST_GH_RESPONSE" ]; then
+  printf '%s\\n' 'Synthetic subprocess diagnostic' 'Second line' >&2
+  exit 7
+fi
+case "$2" in
+  list) printf '[]' ;;
+  view) printf '%s' "$MCK_TEST_GH_RESPONSE" ;;
+  *) exit 8 ;;
+esac
+`, { mode: 0o700 });
+  const cli = fileURLToPath(new URL('../src/cli.ts', import.meta.url));
+  return (args: string[], response = '') => {
+    const result = spawnSync(process.execPath, [cli, ...args], {
+      cwd,
+      encoding: 'utf8',
+      env: { ...process.env, PATH: `${cwd}${delimiter}${process.env.PATH ?? ''}`, MCK_TEST_GH_RESPONSE: response },
+    });
+    assert.ifError(result.error);
+    return result;
+  };
+}
+
+for (const [command, ...target] of [['handoff'], ['triage', '123'], ['review', '123']]) {
+  test(`${command} reports failed collection on stderr and keeps the default exit status`, (t) => {
+    const result = collectionCli(t)([command, ...target]);
+
+    assert.equal(result.status, 0);
+    assert.match(result.stdout, /unavailable or failed \(exit 7\)/);
+    assert.match(result.stderr, /^Collection failed[^\r\n]*--strict[^\r\n]*\n$/);
+    assert.doesNotMatch(result.stderr, /Synthetic subprocess diagnostic/);
+  });
+
+  test(`${command} exits nonzero in strict mode and still prints the failure packet`, (t) => {
+    const run = collectionCli(t);
+    const normal = run([command, ...target]);
+    const strict = run([command, '--strict', ...target]);
+    const stableOutput = (stdout: string) => stdout.replace(/^(Generated:|Scanned at:) .*$/gm, '$1 <timestamp>');
+
+    assert.equal(strict.status, 1);
+    assert.equal(stableOutput(strict.stdout), stableOutput(normal.stdout));
+    assert.match(strict.stderr, /^Collection failed[^\r\n]*\n$/);
+    assert.doesNotMatch(strict.stderr, /Synthetic subprocess diagnostic/);
+  });
+}
+
+for (const [command, target, response, diagnostic] of [
+  ['handoff', '', '{"nameWithOwner":42}', /unexpected JSON field types/],
+  ['triage', '123', '{"number":123', /invalid JSON/],
+  ['review', '123', '{"number":124,"url":"https://github.com/example/repo/pull/124"}', /Source provenance validation failed/],
+] as const) {
+  test(`${command} is strict about unusable responses from otherwise successful commands`, (t) => {
+    const result = collectionCli(t)([command, ...(target ? [target] : []), '--strict'], response);
+
+    assert.equal(result.status, 1);
+    assert.match(result.stdout, diagnostic);
+    assert.match(result.stderr, /^Collection failed[^\r\n]*\n$/);
+  });
 }
 
 test('version command returns the source version without running doctor output', async () => {

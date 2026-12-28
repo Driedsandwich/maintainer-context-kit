@@ -39,18 +39,18 @@ node src/cli.ts --version
 ## Generate packets
 
 ```bash
-# Inspect the current working repository
-node /path/to/maintainer-context-kit/src/cli.ts handoff
-
 # Public-safe synthetic examples
 npm run handoff:demo
 npm run triage:demo
 npm run review:demo
 
-# Read-only live collection
-node src/cli.ts triage <issue-number-or-url>
-node src/cli.ts review <pull-request-number-or-url>
+# Read-only live collection for automation
+node /path/to/maintainer-context-kit/src/cli.ts handoff --strict
+node src/cli.ts triage <issue-number-or-url> --strict
+node src/cli.ts review <pull-request-number-or-url> --strict
 ```
+
+When a packet can be emitted, collection failures keep exit status `0` by default. Pass `--strict` to exit with status `1` on a collection failure. Both modes print the same available packet to stdout and write a one-line failure notice to stderr. A blocking preflight finding still withholds the packet and exits with status `1`.
 
 Numeric issue and pull request targets use the current repository context. A full GitHub URL identifies the target explicitly.
 Live triage and review packets validate the URL returned by GitHub CLI and render the source type, repository, number, and canonical GitHub URL. For numeric targets, the returned number must also match the requested number. Missing or inconsistent provenance fails closed as a collection-failure packet instead of producing an attributed content packet.

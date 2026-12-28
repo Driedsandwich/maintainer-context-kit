@@ -15,11 +15,11 @@ function printHelp(write: (text: string) => void): void {
     '',
     'Usage:',
     '  mck doctor [--json]',
-    '  mck handoff [--demo]',
+    '  mck handoff [--demo] [--strict]',
     '  mck triage --demo',
-    '  mck triage <issue-number-or-url>',
+    '  mck triage <issue-number-or-url> [--strict]',
     '  mck review --demo',
-    '  mck review <pr-number-or-url>',
+    '  mck review <pr-number-or-url> [--strict]',
     '  mck --help',
     '  mck --version',
     '',
@@ -43,6 +43,15 @@ export async function main(argv: string[] = process.argv.slice(2), stdout: NodeJ
   const writeOut = (text: string): void => stdout.write(`${text}\n`);
   const writeErr = (text: string): void => stderr.write(`${text}\n`);
   const [command, ...rest] = argv;
+  const strict = rest.includes('--strict');
+  const emitCollection = (packet: MaintainerTaskPacket, collectionFailed: boolean): number => {
+    const exitCode = emitPacket(packet, writeOut, writeErr);
+    if (!collectionFailed) {
+      return exitCode;
+    }
+    writeErr(strict ? 'Collection failed (--strict).' : 'Collection failed. Use --strict for a nonzero exit status.');
+    return strict ? 1 : exitCode;
+  };
 
   if (!command || command === '--help' || command === '-h') {
     printHelp(writeOut);
@@ -58,7 +67,12 @@ export async function main(argv: string[] = process.argv.slice(2), stdout: NodeJ
     return 0;
   }
   if (command === 'handoff') {
-    return emitPacket(rest.includes('--demo') ? buildSyntheticHandoffPacket() : buildRepositoryHandoffPacket(), writeOut, writeErr);
+    if (rest.includes('--demo')) {
+      return emitPacket(buildSyntheticHandoffPacket(), writeOut, writeErr);
+    }
+    let collectionFailed = false;
+    const packet = buildRepositoryHandoffPacket({ onCollectionFailure: () => { collectionFailed = true; } });
+    return emitCollection(packet, collectionFailed);
   }
   if (command === 'triage') {
     if (rest.includes('--demo')) {
@@ -66,11 +80,12 @@ export async function main(argv: string[] = process.argv.slice(2), stdout: NodeJ
     }
     const target = rest.find((arg) => !arg.startsWith('-'));
     if (!target) {
-      writeErr('Usage: mck triage <issue-number-or-url>');
+      writeErr('Usage: mck triage <issue-number-or-url> [--strict]');
       writeErr('Use `mck triage --demo` for a synthetic public-safe example.');
       return 1;
     }
-    return emitPacket(buildIssueTriagePacket(target), writeOut, writeErr);
+    const packet = buildIssueTriagePacket(target);
+    return emitCollection(packet, !packet.sourceProvenance);
   }
   if (command === 'review') {
     if (rest.includes('--demo')) {
@@ -78,11 +93,12 @@ export async function main(argv: string[] = process.argv.slice(2), stdout: NodeJ
     }
     const target = rest.find((arg) => !arg.startsWith('-'));
     if (!target) {
-      writeErr('Usage: mck review <pr-number-or-url>');
+      writeErr('Usage: mck review <pr-number-or-url> [--strict]');
       writeErr('Use `mck review --demo` for a synthetic public-safe example.');
       return 1;
     }
-    return emitPacket(buildPullRequestReviewPacket(target), writeOut, writeErr);
+    const packet = buildPullRequestReviewPacket(target);
+    return emitCollection(packet, !packet.sourceProvenance);
   }
   writeErr(`Unknown command: ${command}`);
   writeErr('Run `mck --help` for available commands.');
