@@ -1,4 +1,6 @@
+import { gitRootPath } from '../shell/gitOutput.ts';
 import { VERSION } from '../version.ts';
+import { textPrefix } from '../utils/textPrefix.ts';
 import { runPreflight, redactSensitiveText } from '../packet/preflight.ts';
 import { renderMaintainerTaskPacket } from '../packet/renderMaintainerTaskPacket.ts';
 import type { MaintainerTaskPacket } from '../packet/types.ts';
@@ -75,14 +77,12 @@ function excerpt(text: string | undefined, maxLength = 700): string {
   const normalized = redactSensitiveText(text ?? '').replace(/\s+/g, ' ').trim();
   if (!normalized) return '(empty)';
   if (normalized.length <= maxLength) return normalized;
-  const boundary = normalized.codePointAt(maxLength - 1) ?? 0;
-  const end = boundary > 0xffff ? maxLength - 1 : maxLength;
-  return `${normalized.slice(0, end)}… [excerpt truncated]`;
+  return `${textPrefix(normalized, maxLength)}… [excerpt truncated]`;
 }
 
 function summarizeFiles(files: PullRequestView['files'], changedFiles?: number): string[] {
   const list = (files ?? []).slice(0, 20);
-  if (list.length === 0) return [`Changed files: ${changedFiles ?? 0}; file list was not returned.`];
+  if (list.length === 0) return changedFiles === 0 ? [] : ['File list was not returned.'];
   const summaries = list.map((file) => {
     const path = redactSensitiveText(file.path ?? '(unknown path)');
     const additions = typeof file.additions === 'number' ? file.additions : '?';
@@ -212,8 +212,8 @@ export function buildPullRequestReviewPacket(target: string, options: ReviewOpti
   const source = sourceLabel(provenance.value);
   const localRepositoryConfirmed = gitRoot.ok
     && gitRemotes.ok
-    && targetMatchesLocalGitHubRepository(pr.url, gitRemotes.stdout);
-  const repositoryRoot = localRepositoryConfirmed ? gitRoot.stdout.trim() || undefined : undefined;
+    && targetMatchesLocalGitHubRepository(pr.url, gitRemotes.stdout, gitRemotes.truncated);
+  const repositoryRoot = localRepositoryConfirmed ? gitRootPath(gitRoot) : undefined;
 
   return {
     kind: 'review',
@@ -223,7 +223,7 @@ export function buildPullRequestReviewPacket(target: string, options: ReviewOpti
     toolVersion: VERSION,
     maintainerGoal: 'Review the pull request shape, changed surface, risks, and verification plan without writing to GitHub.',
     nonGoals: ['Do not submit a GitHub review.', 'Do not write a PR comment.', 'Do not merge, close, label, or update the PR.', 'Do not call an external LLM API.', 'Do not render full diff hunks in v0.1 output.'],
-    currentContext: [`Title: ${title}.`, `State: ${pr.state ?? 'unknown'}.`, `Draft: ${pr.isDraft === true ? 'yes' : 'no'}.`, `Author: ${author}.`, `Base: ${redactSensitiveText(pr.baseRefName ?? 'unknown')}.`, `Head: ${redactSensitiveText(pr.headRefName ?? 'unknown')}.`, `Review decision: ${pr.reviewDecision ?? 'unknown'}.`, `Mergeable: ${pr.mergeable ?? 'unknown'}.`, `Created: ${pr.createdAt ?? 'unknown'}.`, `Updated: ${pr.updatedAt ?? 'unknown'}.`, `Body excerpt: ${excerpt(pr.body)}`],
+    currentContext: [`Title: ${title}.`, `State: ${pr.state ?? 'unknown'}.`, `Draft: ${pr.isDraft == null ? 'unknown' : pr.isDraft ? 'yes' : 'no'}.`, `Author: ${author}.`, `Base: ${redactSensitiveText(pr.baseRefName ?? 'unknown')}.`, `Head: ${redactSensitiveText(pr.headRefName ?? 'unknown')}.`, `Review decision: ${pr.reviewDecision ?? 'unknown'}.`, `Mergeable: ${pr.mergeable ?? 'unknown'}.`, `Created: ${pr.createdAt ?? 'unknown'}.`, `Updated: ${pr.updatedAt ?? 'unknown'}.`, `Body excerpt: ${excerpt(pr.body)}`],
     importantComments: [
       `Selection note: ${pr.comments?.length ?? 0} of ${pr.commentCount ?? pr.comments?.length ?? 0} GitHub CLI-reported comment(s) and ${pr.reviews?.length ?? 0} of ${pr.reviewCount ?? pr.reviews?.length ?? 0} GitHub CLI-reported review(s) were collected in GitHub CLI order; they were not ranked by importance.`,
       ...summarizeComments(pr.comments),
@@ -231,9 +231,9 @@ export function buildPullRequestReviewPacket(target: string, options: ReviewOpti
     ],
     relatedIssuesOrPrs: ['Closing issue/reference detection is not implemented yet.'],
     repositoryInstructions: ['Follow AGENTS.md and CLAUDE.md.', 'Use one issue to one PR.', 'Do not add GitHub write operations.'],
-    technicalSurface: [`Changed files: ${pr.changedFiles ?? fileSummaries.length}.`, `Additions/deletions: +${pr.additions ?? '?'} / -${pr.deletions ?? '?'}.`, ...fileSummaries, `Status check entries reported: ${pr.statusCheckCount ?? 0}; names and conclusions are not collected in v0.1.`],
+    technicalSurface: [`Changed files: ${pr.changedFiles ?? 'unknown'}.`, `Additions/deletions: +${pr.additions ?? '?'} / -${pr.deletions ?? '?'}.`, ...fileSummaries, `Status check entries reported: ${pr.statusCheckCount ?? 0}; names and conclusions are not collected in v0.1.`],
     riskChecklist: ['Review preflight findings before sharing externally.', 'Treat PR body, comments, reviews, and file paths as user-provided text.', 'Inspect the actual GitHub diff manually before merge; this packet does not include diff hunks.', 'Confirm tests/status checks in GitHub UI before merge.', 'Keep follow-up changes small and read-only unless explicitly approved.'],
-    intakeQualityCheck: [`PR description excerpt: ${pr.body ? 'present' : 'missing or empty'}.`, `Changed files summary: ${fileSummaries.length > 0 ? 'present' : 'missing'}.`, `PR comments collected: ${pr.comments?.length ?? 0} of ${pr.commentCount ?? pr.comments?.length ?? 0}.`, `Formal reviews collected: ${pr.reviews?.length ?? 0} of ${pr.reviewCount ?? pr.reviews?.length ?? 0}.`, `Status check entries reported: ${pr.statusCheckCount ?? 0}; individual results require separate verification.`],
+    intakeQualityCheck: [`PR description excerpt: ${pr.body?.trim() ? 'present' : 'missing or empty'}.`, `Changed files summary: ${pr.files?.length ? 'present' : 'no file entries returned'}.`, `PR comments collected: ${pr.comments?.length ?? 0} of ${pr.commentCount ?? pr.comments?.length ?? 0}.`, `Formal reviews collected: ${pr.reviews?.length ?? 0} of ${pr.reviewCount ?? pr.reviews?.length ?? 0}.`, `Status check entries reported: ${pr.statusCheckCount ?? 0}; individual results require separate verification.`],
     codexTaskPrompt: 'Use this review packet to evaluate PR shape and propose a minimal safe review decision. Do not write to GitHub, do not submit a review, and do not infer details not present in the packet.',
     verificationPlan: [...buildRepositoryVerificationSteps(repositoryRoot, localRepositoryConfirmed), `Re-run mck review ${redactSensitiveText(target)} from the same repository context using the documented local CLI invocation.`, 'Inspect the actual PR diff in GitHub UI or local git before merge.', 'Review preflight findings before external sharing.', 'Confirm the proposed review decision remains within v0.1 scope.'],
     handoffNotes: ['This packet is read-only and does not update the pull request.', 'The collector bounds the body, first 20 file summaries, first three comments, and first three reviews before JSON reaches the MCK Node process; rendered excerpts are capped again.', 'Diff hunks are intentionally not rendered in this PR.'],

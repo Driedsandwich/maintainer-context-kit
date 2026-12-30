@@ -48,7 +48,7 @@ const fakeRunner: ReadOnlyCommandRunner = (argv) => {
     'git version': 'git version 2.54.0\n',
     'git rev-parse --show-toplevel': '/tmp/mck\n',
     'git branch --show-current': `${sensitiveBranch}\n`,
-    'git status --short': '',
+    'git status --short --no-branch': '',
     'git remote -v': 'origin\thttps://github.com/example/repo.git (fetch)\norigin\thttps://github.com/example/repo.git (push)\n',
     'gh version': 'gh version 2.99.0\n',
     'gh auth status --json hosts': '{"hosts":{"github.com":[{"active":true}]}}\n',

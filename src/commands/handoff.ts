@@ -1,6 +1,8 @@
 import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync } from 'node:fs';
 import { isAbsolute, join, relative, sep } from 'node:path';
+import { gitLine, gitRootPath, parseGitRemotes } from '../shell/gitOutput.ts';
 import { VERSION } from '../version.ts';
+import { textPrefix } from '../utils/textPrefix.ts';
 import { runPreflight, redactSensitiveText } from '../packet/preflight.ts';
 import { renderMaintainerTaskPacket } from '../packet/renderMaintainerTaskPacket.ts';
 import type { MaintainerTaskPacket } from '../packet/types.ts';
@@ -56,7 +58,8 @@ const MAX_INSTRUCTION_BYTES = 64 * 1024;
 const UNSAFE_INSTRUCTION_SUMMARY = 'was skipped because it is not a safe bounded regular file.';
 
 type InstructionReadResult =
-  | { status: 'missing' | 'unsafe' }
+  | { status: 'missing' }
+  | { status: 'unsafe' }
   | { status: 'ok'; content: string };
 
 type CollectionResult = ReadOnlyCommandResult & { name: string };
@@ -88,17 +91,16 @@ function summarizeGitBranch(result: CollectionResult): string {
   if (!result.ok) {
     return summarizeCollectionFailure(result);
   }
-  return result.stdout.trim()
+  return gitLine(result.stdout)
     ? 'Current branch detected; branch name is not printed.'
     : 'No current branch detected; repository may be in detached HEAD.';
 }
 
-function gitRemoteNames(stdout: string): string[] {
-  return [...new Set(stdout.trim().split('\n').map((line) => line.split(/\s+/)[0]).filter(Boolean))].sort();
-}
-
-function summarizeGitRemotes(stdout: string): string {
-  const names = gitRemoteNames(stdout);
+function summarizeGitRemotes(names: string[], truncated: boolean): string {
+  if (truncated) {
+    const detected = names.length ? ` Detected at least ${names.length} remote name(s): ${names.map(redactSensitiveText).join(', ')}.` : '';
+    return `Git remote output exceeded the collection limit.${detected} Remote URLs are intentionally not printed.`;
+  }
   if (names.length === 0) {
     return 'No git remote names detected.';
   }
@@ -163,18 +165,20 @@ function readInstructionFile(repositoryRoot: string, relativePath: string): Inst
   }
 }
 
-function collectInstructionSummaries(cwd: string): { summaries: string[]; rawHeadings: string[] } {
+function collectInstructionSummaries(cwd: string | undefined): { summaries: string[]; rawHeadings: string[] } {
   const candidates = ['AGENTS.md', 'CLAUDE.md', '.cursor/rules', '.cursorrules'];
   const summaries: string[] = [];
   const rawHeadings: string[] = [];
+  const unverified = {
+    summaries: ['Repository instruction files were not inspected because the repository root could not be verified.'],
+    rawHeadings,
+  };
+  if (!cwd) return unverified;
   let repositoryRoot: string;
   try {
     repositoryRoot = realpathSync(cwd);
   } catch {
-    return {
-      summaries: ['Repository instruction files were not inspected because the repository root could not be verified.'],
-      rawHeadings,
-    };
+    return unverified;
   }
   for (const relative of candidates) {
     const result = readInstructionFile(repositoryRoot, relative);
@@ -191,7 +195,7 @@ function collectInstructionSummaries(cwd: string): { summaries: string[]; rawHea
       rawHeadings.push(firstHeading);
     }
     const redactedHeading = firstHeading ? redactSensitiveText(firstHeading) : '';
-    const shownHeading = redactedHeading.length > 200 ? `${redactedHeading.slice(0, 200)}…` : redactedHeading;
+    const shownHeading = redactedHeading.length > 200 ? `${textPrefix(redactedHeading, 200)}…` : redactedHeading;
     summaries.push(`${relative} found (${content.length} chars)${firstHeading ? `; first heading: ${shownHeading}` : ''}.`);
   }
   return {
@@ -348,7 +352,7 @@ export function buildRepositoryHandoffPacket(options: HandoffOptions = {}): Main
 
   const gitRoot = run('git root', ['git', 'rev-parse', '--show-toplevel'], runCommand, cwd);
   const gitBranch = run('git branch', ['git', 'branch', '--show-current'], runCommand, cwd);
-  const gitStatus = run('git status', ['git', 'status', '--short'], runCommand, cwd);
+  const gitStatus = run('git status', ['git', 'status', '--short', '--no-branch'], runCommand, cwd);
   const gitRemotes = run('git remotes', ['git', 'remote', '-v'], runCommand, cwd);
   const ghRepo = run('gh repo view', ['gh', 'repo', 'view', '--json', 'nameWithOwner,isPrivate,defaultBranchRef,url'], runCommand, cwd);
   const ghIssues = run('gh issue list', ['gh', 'issue', 'list', '--state', 'open', '--limit', '10', '--json', 'number,title,updatedAt'], runCommand, cwd);
@@ -357,18 +361,20 @@ export function buildRepositoryHandoffPacket(options: HandoffOptions = {}): Main
   const repoInfo = repoViewContext(ghRepo);
   const issueInfo = issueSummaries(ghIssues);
   const prInfo = prSummaries(ghPrs);
-  if ([gitRoot, gitBranch, gitStatus, gitRemotes].some((result) => !result.ok || result.truncated)
+  const repositoryRoot = gitRootPath(gitRoot);
+  if (!repositoryRoot || [gitBranch, gitStatus, gitRemotes].some((result) => !result.ok || result.truncated)
     || [repoInfo, issueInfo, prInfo].some((info) => info.raw === null)) {
     options.onCollectionFailure?.();
   }
-  const instructionInfo = collectInstructionSummaries(gitRoot.ok && gitRoot.stdout.trim() ? gitRoot.stdout.trim() : cwd);
+  const instructionInfo = collectInstructionSummaries(gitRoot.ok ? repositoryRoot : cwd);
+  const remoteNames = gitRemotes.ok ? parseGitRemotes(gitRemotes.stdout, gitRemotes.truncated).names : [];
 
   const rawForPreflight = [
     ...[gitRoot, gitBranch, gitStatus].filter((result) => result.ok).map((result) => result.stdout),
     repoInfo.raw,
     issueInfo.raw,
     prInfo.raw,
-    gitRemotes.ok ? gitRemoteNames(gitRemotes.stdout).join('\n') : '',
+    remoteNames.join('\n'),
     instructionInfo.rawHeadings.join('\n'),
   ].join('\n');
 
@@ -376,15 +382,16 @@ export function buildRepositoryHandoffPacket(options: HandoffOptions = {}): Main
 
   const currentContext = [
     ...repoInfo.context,
-    gitRoot.ok ? 'git root: available.' : summarizeCollectionFailure(gitRoot),
+    gitRoot.ok
+      ? repositoryRoot ? 'git root: available.' : 'git root: unavailable or incomplete.'
+      : summarizeCollectionFailure(gitRoot),
     summarizeGitBranch(gitBranch),
     summarizeGitStatus(gitStatus),
-    gitRemotes.ok ? summarizeGitRemotes(gitRemotes.stdout) : summarizeCollectionFailure(gitRemotes),
+    gitRemotes.ok ? summarizeGitRemotes(remoteNames, gitRemotes.truncated) : summarizeCollectionFailure(gitRemotes),
   ];
-  const localRepositoryConfirmed = gitRoot.ok
+  const localRepositoryConfirmed = repositoryRoot !== undefined
     && gitRemotes.ok
-    && repositoryNameMatchesLocalGitHubRepository(repoInfo.repositoryName, gitRemotes.stdout);
-  const repositoryRoot = localRepositoryConfirmed ? gitRoot.stdout.trim() || undefined : undefined;
+    && repositoryNameMatchesLocalGitHubRepository(repoInfo.repositoryName, gitRemotes.stdout, gitRemotes.truncated);
 
   return {
     kind: 'handoff',

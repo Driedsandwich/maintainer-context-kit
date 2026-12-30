@@ -9,6 +9,7 @@ const READ_ONLY_GIT_COMMANDS = new Set([
   ['git', 'rev-parse', '--show-toplevel'],
   ['git', 'branch', '--show-current'],
   ['git', 'status', '--short'],
+  ['git', 'status', '--short', '--no-branch'],
   ['git', 'remote', '-v'],
 ].map((argv) => argv.join('\0')));
 

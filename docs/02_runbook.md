@@ -24,16 +24,16 @@ No dependency installation is required.
 
 ## Live read-only use
 
-Authenticate GitHub CLI without printing its token, then run from the intended target repository:
+Authenticate GitHub CLI without printing its token. Run these examples from this clone, replacing 123 and 456 with the issue and pull request numbers.
 
 ```bash
 gh auth status
-node /path/to/maintainer-context-kit/src/cli.ts handoff
-node /path/to/maintainer-context-kit/src/cli.ts triage <issue-number-or-url>
-node /path/to/maintainer-context-kit/src/cli.ts review <pull-request-number-or-url>
+node src/cli.ts handoff
+node src/cli.ts triage 123
+node src/cli.ts review 456
 ```
 
-Use full GitHub URLs when the current repository does not identify the target.
+For another repository, run the commands there using the absolute path to this clone's `src/cli.ts`. Use full GitHub URLs when the current repository does not identify the target.
 
 ## Review output
 

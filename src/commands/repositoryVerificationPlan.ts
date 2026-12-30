@@ -1,5 +1,6 @@
-import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readSync } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, statSync } from 'node:fs';
 import { join } from 'node:path';
+import { parseGitRemotes } from '../shell/gitOutput.ts';
 
 export const UNCONFIRMED_REPOSITORY_VERIFICATION = 'Use the target repository\'s documented verification commands; no local command was assumed.';
 export const REPOSITORY_NPM_VERIFICATION_REQUIRES_REVIEW = 'Repository metadata declares common npm verification scripts. Inspect package.json and repository documentation before deciding which commands to run.';
@@ -64,7 +65,9 @@ function readBoundedPackageJson(packageJsonPath: string): PackageJson | undefine
       return undefined;
     }
 
-    return JSON.parse(buffer.subarray(0, totalBytes).toString('utf8')) as PackageJson;
+    // Count the BOM against the byte limit, but parse the same JSON npm reads.
+    const text = buffer.subarray(0, totalBytes).toString('utf8').replace(/^\uFEFF/, '');
+    return JSON.parse(text) as PackageJson;
   } catch {
     return undefined;
   } finally {
@@ -102,26 +105,34 @@ function normalizeGitHubRepository(value: string | undefined): string | undefine
   }
 }
 
-export function targetMatchesLocalGitHubRepository(targetUrl: string | undefined, remoteOutput: string): boolean {
+export function targetMatchesLocalGitHubRepository(targetUrl: string | undefined, remoteOutput: string, truncated = false): boolean {
   const targetRepository = normalizeGitHubRepository(targetUrl);
   if (!targetRepository) {
     return false;
   }
 
-  const localRepositories = remoteOutput
-    .split('\n')
-    .map((line) => line.trim().split(/\s+/)[1])
+  const localRepositories = parseGitRemotes(remoteOutput, truncated).urls
     .map(normalizeGitHubRepository)
     .filter((repository): repository is string => Boolean(repository));
 
   return localRepositories.includes(targetRepository);
 }
 
-export function repositoryNameMatchesLocalGitHubRepository(repositoryName: string | undefined, remoteOutput: string): boolean {
+export function repositoryNameMatchesLocalGitHubRepository(repositoryName: string | undefined, remoteOutput: string, truncated = false): boolean {
   if (!repositoryName || !/^[^/]+\/[^/]+$/.test(repositoryName)) {
     return false;
   }
-  return targetMatchesLocalGitHubRepository(`https://github.com/${repositoryName}`, remoteOutput);
+  return targetMatchesLocalGitHubRepository(`https://github.com/${repositoryName}`, remoteOutput, truncated);
+}
+
+function hasNpmLockfile(repositoryRoot: string): boolean {
+  return ['package-lock.json', 'npm-shrinkwrap.json'].some((name) => {
+    try {
+      return statSync(join(repositoryRoot, name)).isFile();
+    } catch {
+      return false;
+    }
+  });
 }
 
 export function buildRepositoryVerificationSteps(
@@ -144,7 +155,7 @@ export function buildRepositoryVerificationSteps(
 
   const npmConfirmed = typeof packageJson.packageManager === 'string'
     ? /^npm@/i.test(packageJson.packageManager)
-    : existsSync(join(repositoryRoot, 'package-lock.json')) || existsSync(join(repositoryRoot, 'npm-shrinkwrap.json'));
+    : hasNpmLockfile(repositoryRoot);
   if (!npmConfirmed) {
     return [UNCONFIRMED_REPOSITORY_VERIFICATION];
   }

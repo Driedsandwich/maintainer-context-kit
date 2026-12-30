@@ -11,8 +11,9 @@ npm run handoff
 npm run handoff:demo
 npm run triage:demo
 npm run review:demo
-node src/cli.ts triage <issue-number-or-url>
-node src/cli.ts review <pull-request-number-or-url>
+# Replace 123 and 456 with issue and pull request numbers or full GitHub URLs.
+node src/cli.ts triage 123
+node src/cli.ts review 456
 node src/cli.ts --help
 node src/cli.ts --version
 ```

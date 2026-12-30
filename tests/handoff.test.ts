@@ -1,7 +1,7 @@
 import fs, { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
@@ -86,7 +86,7 @@ function fakeRunner(repoRoot: string, remoteName = 'origin', branchName = 'main'
     const outputs: Record<string, string> = {
       'git rev-parse --show-toplevel': `${repoRoot}\n`,
       'git branch --show-current': branchName ? `${branchName}\n` : '',
-      'git status --short': '',
+      'git status --short --no-branch': '',
       'git remote -v': `${remoteName}\thttps://github.com/example/repo.git (fetch)\n${remoteName}\thttps://github.com/example/repo.git (push)\n`,
       'gh repo view --json nameWithOwner,isPrivate,defaultBranchRef,url': '{"nameWithOwner":"example/repo","isPrivate":true,"defaultBranchRef":{"name":"main"},"url":"https://github.com/example/repo"}\n',
       'gh issue list --state open --limit 10 --json number,title,updatedAt': '[{"number":1,"title":"Synthetic bug report","updatedAt":"2026-07-02T00:00:00Z"}]\n',
@@ -118,9 +118,16 @@ test('synthetic handoff rendering includes required sections', () => {
   assert.doesNotMatch(markdown, /next real feature should collect repository context/i);
 });
 
-test('repository handoff packet summarizes read-only repo context', () => {
-  const cwd = fixtureDir();
-  const packet = buildRepositoryHandoffPacket({ cwd, generatedAt: '2026-07-02T00:00:00.000Z', runCommand: fakeRunner(cwd) });
+test('repository handoff packet summarizes read-only repo context', (t) => {
+  const cwd = resolve(fixtureDir());
+  const previous = process.cwd();
+  process.chdir(cwd);
+  t.after(() => {
+    process.chdir(previous);
+    rmSync(cwd, { recursive: true, force: true });
+  });
+  // Keep the host's temporary directory out of the synthetic Git output.
+  const packet = buildRepositoryHandoffPacket({ cwd: '.', generatedAt: '2026-07-02T00:00:00.000Z', runCommand: fakeRunner('.') });
 
   assert.equal(packet.kind, 'handoff');
   assert.equal(packet.source, 'example/repo');
@@ -184,7 +191,9 @@ test('repository handoff skips symlinked instruction files and preserves regular
   mkdirSync(repository);
   writeFileSync(outside, '# Synthetic outside heading\n', 'utf8');
   writeFileSync(join(repository, 'CLAUDE.md'), '# Synthetic in-repository heading\n', 'utf8');
-  symlinkSync(outside, join(repository, 'AGENTS.md'));
+  const link = join(repository, 'AGENTS.md');
+  symlinkSync(resolve(outside), link);
+  assert.equal(fs.realpathSync(link), fs.realpathSync(outside));
   t.after(() => rmSync(workspace, { recursive: true, force: true }));
 
   const packet = buildRepositoryHandoffPacket({ cwd: repository, runCommand: fakeRunner(repository) });
@@ -202,7 +211,7 @@ test('repository handoff rejects instruction files resolved outside the reposito
   mkdirSync(repository);
   mkdirSync(outsideDirectory);
   writeFileSync(join(outsideDirectory, 'rules'), '# Synthetic outside cursor heading\n', 'utf8');
-  symlinkSync(outsideDirectory, join(repository, '.cursor'));
+  symlinkSync(resolve(outsideDirectory), join(repository, '.cursor'));
   t.after(() => rmSync(workspace, { recursive: true, force: true }));
 
   const packet = buildRepositoryHandoffPacket({ cwd: repository, runCommand: fakeRunner(repository) });
@@ -287,7 +296,7 @@ test('repository handoff rendering masks sensitive-looking issue titles', () => 
     const key = argv.join(' ');
     if (key === 'git rev-parse --show-toplevel') return ok(argv, `${cwd}\n`);
     if (key === 'git branch --show-current') return ok(argv, 'main\n');
-    if (key === 'git status --short') return ok(argv, '');
+    if (key === 'git status --short --no-branch') return ok(argv, '');
     if (key === 'git remote -v') return ok(argv, 'origin\thttps://github.com/example/repo.git (fetch)\n');
     if (key === 'gh repo view --json nameWithOwner,isPrivate,defaultBranchRef,url') return ok(argv, '{"nameWithOwner":"example/repo","isPrivate":true,"defaultBranchRef":{"name":"main"}}\n');
     if (key === 'gh issue list --state open --limit 10 --json number,title,updatedAt') {

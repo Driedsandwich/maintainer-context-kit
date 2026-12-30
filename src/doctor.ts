@@ -1,3 +1,4 @@
+import { gitLine, parseGitRemotes } from './shell/gitOutput.ts';
 import { VERSION } from './version.ts';
 import {
   runReadOnlyCommand,
@@ -130,27 +131,22 @@ function summarizeGitStatus(stdout: string): { status: DoctorStatus; detail: str
 }
 
 function summarizeGitRemote(stdout: string, truncated = false): { status: DoctorStatus; detail: string } {
-  const lines = stdout.trim().split('\n').filter(Boolean);
-  // Git separates the name from its URL with a tab, even if the URL is cut.
-  const names = new Set(lines
-    .filter((line) => !truncated || line.includes('\t'))
-    .map((line) => line.split(/\s+/)[0])
-    .filter(Boolean));
+  const { names } = parseGitRemotes(stdout, truncated);
   if (truncated) {
-    const detected = names.size > 0
-      ? ` Detected at least ${names.size} remote name(s): ${[...names].sort().join(', ')}.`
+    const detected = names.length > 0
+      ? ` Detected at least ${names.length} remote name(s): ${names.join(', ')}.`
       : '';
     return {
       status: 'warn',
       detail: `Command output exceeded the collection limit.${detected} URLs are not printed.`,
     };
   }
-  if (names.size === 0) {
+  if (names.length === 0) {
     return { status: 'warn', detail: 'No git remotes found.' };
   }
   return {
-    status: names.has('origin') ? 'pass' : 'warn',
-    detail: `Detected ${names.size} remote name(s): ${[...names].sort().join(', ')}. URLs are not printed.`,
+    status: names.includes('origin') ? 'pass' : 'warn',
+    detail: `Detected ${names.length} remote name(s): ${names.join(', ')}. URLs are not printed.`,
   };
 }
 
@@ -189,12 +185,12 @@ function summarizeGhRepoView(stdout: string): { status: DoctorStatus; detail: st
 function summarizeGitRepositoryRoot(stdout: string): { status: DoctorStatus; detail: string } {
   return {
     status: 'pass',
-    detail: stdout.trim() ? 'Repository root detected: <local-repo-root>' : 'Repository root detected: (empty)',
+    detail: gitLine(stdout) ? 'Repository root detected: <local-repo-root>' : 'Repository root detected: (empty)',
   };
 }
 
 function summarizeGitCurrentBranch(stdout: string): { status: DoctorStatus; detail: string } {
-  return stdout.trim()
+  return gitLine(stdout)
     ? { status: 'pass', detail: 'Current branch detected; branch name is not printed.' }
     : { status: 'warn', detail: 'No current branch detected; repository may be in detached HEAD.' };
 }
@@ -250,7 +246,7 @@ export function buildDoctorReport(options: DoctorOptions = {}): DoctorReport {
     ),
     checkCommand(
       'git-working-tree',
-      ['git', 'status', '--short'],
+      ['git', 'status', '--short', '--no-branch'],
       runCommand,
       summarizeGitStatus,
       options,
