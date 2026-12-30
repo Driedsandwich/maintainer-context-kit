@@ -112,6 +112,7 @@ test('allows only the exact git command shapes used by the product', () => {
     ['git', 'rev-parse', '--show-toplevel'],
     ['git', 'branch', '--show-current'],
     ['git', 'status', '--short'],
+    ['git', 'status', '--short', '--no-branch'],
     ['git', 'remote', '-v'],
   ];
 

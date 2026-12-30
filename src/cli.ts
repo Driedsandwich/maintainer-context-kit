@@ -40,8 +40,8 @@ export function emitPacket(packet: MaintainerTaskPacket, writeOut: (text: string
 }
 
 export async function main(argv: string[] = process.argv.slice(2), stdout: NodeJS.WriteStream = process.stdout, stderr: NodeJS.WriteStream = process.stderr): Promise<number> {
-  const writeOut = (text: string): void => stdout.write(`${text}\n`);
-  const writeErr = (text: string): void => stderr.write(`${text}\n`);
+  const writeOut = (text: string): void => { stdout.write(`${text}\n`); };
+  const writeErr = (text: string): void => { stderr.write(`${text}\n`); };
   const [command, ...rest] = argv;
   const strict = rest.includes('--strict');
   const emitCollection = (packet: MaintainerTaskPacket, collectionFailed: boolean): number => {

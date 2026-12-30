@@ -44,11 +44,14 @@ npm run handoff:demo
 npm run triage:demo
 npm run review:demo
 
-# Read-only live collection for automation
-node /path/to/maintainer-context-kit/src/cli.ts handoff --strict
-node src/cli.ts triage <issue-number-or-url> --strict
-node src/cli.ts review <pull-request-number-or-url> --strict
+# Read-only live collection from this clone
+# Replace 123 and 456 with the issue and pull request numbers or full GitHub URLs.
+node src/cli.ts handoff --strict
+node src/cli.ts triage 123 --strict
+node src/cli.ts review 456 --strict
 ```
+
+To collect from another repository, run the commands there using the absolute path to this clone's `src/cli.ts`.
 
 When a packet can be emitted, collection failures keep exit status `0` by default. Pass `--strict` to exit with status `1` on a collection failure. Both modes print the same available packet to stdout and write a one-line failure notice to stderr. A blocking preflight finding still withholds the packet and exits with status `1`.
 

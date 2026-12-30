@@ -1,6 +1,8 @@
 import { spawnSync } from 'node:child_process';
 import { classifyCommand } from './readOnlyCommandPolicy.ts';
 
+export const OUTPUT_TRUNCATION_NOTICE = '\n[output truncated]';
+
 export type ReadOnlyCommandOptions = {
   cwd?: string;
   timeoutMs?: number;
@@ -46,7 +48,7 @@ function capOutput(value: string, maxOutputChars: number): { value: string; trun
     return { value, truncated: false };
   }
   return {
-    value: `${value.slice(0, maxOutputChars)}\n[output truncated]`,
+    value: `${value.slice(0, maxOutputChars)}${OUTPUT_TRUNCATION_NOTICE}`,
     truncated: true,
   };
 }

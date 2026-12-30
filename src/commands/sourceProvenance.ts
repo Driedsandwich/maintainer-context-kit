@@ -1,3 +1,4 @@
+import { textPrefix } from '../utils/textPrefix.ts';
 import { redactSensitiveText } from '../packet/preflight.ts';
 import type { GitHubSourceProvenance } from '../packet/types.ts';
 
@@ -77,7 +78,7 @@ export function failureTargetLabel(target: string): string {
   } catch {
     // Not a URL; keep the target as given.
   }
-  return redactSensitiveText(readable).replace(/\s+/g, ' ').trim().slice(0, 240) || 'unknown';
+  return textPrefix(redactSensitiveText(readable).replace(/\s+/g, ' ').trim(), 240) || 'unknown';
 }
 
 export function sourceLabel(provenance: GitHubSourceProvenance): string {
@@ -107,7 +108,9 @@ export function validateExplicitSourceTarget(
   if (!requested.ok) {
     return { ok: false, error: 'Explicit target URL is not a canonical matching GitHub source URL' };
   }
-  if (requested.value.canonicalUrl !== provenance.canonicalUrl) {
+  // The resolver already checked the kind and number. GitHub repository
+  // names and owners are case-insensitive. Preserve GitHub's spelling for display.
+  if (requested.value.repository.toLowerCase() !== provenance.repository.toLowerCase()) {
     return { ok: false, error: 'GitHub returned source metadata that does not match the explicit target URL' };
   }
   return { ok: true };
